@@ -730,18 +730,18 @@ async function exportAs(file_format) {
 							<span class="inv-code">{{ data.item_code }}</span>
 						</template>
 					</Column>
-					<Column header="Item Name">
+					<Column header="Item Name" :style="{ width: '18%', minWidth: '170px' }">
 						<template #body="{ data }">
 							<div class="inv-ink">{{ data.item_name }}</div>
 							<div v-if="data.remarks" class="inv-remarks">{{ data.remarks }}</div>
 						</template>
 					</Column>
-					<Column header="Warehouse">
+					<Column header="Warehouse" :style="{ minWidth: '180px' }">
 						<template #body="{ data }">
 							<span class="inv-nw inv-muted">{{ data.warehouse }}</span>
 						</template>
 					</Column>
-					<Column header="Company">
+					<Column header="Company" :style="{ minWidth: '200px' }">
 						<template #body="{ data }">
 							<span class="inv-nw inv-muted">{{ data.company }}</span>
 						</template>
@@ -752,7 +752,6 @@ async function exportAs(file_format) {
 						:header="c.label"
 						headerClass="num"
 						bodyClass="num"
-						:style="{ width: '15%' }"
 					>
 						<template #body="{ data }">
 							<div class="inv-num" :class="{ 'inv-neg-block': c.key === 'end' && isNegative(data) }">

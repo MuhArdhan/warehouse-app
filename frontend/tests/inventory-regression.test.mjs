@@ -140,9 +140,9 @@ test('InventoryPage loads company options and maps filtered warehouses', () => {
 	const matches = [...descriptor.template.content.matchAll(/:options="filteredWarehouseOptions"/g)]
 	assert.equal(matches.length, 1, 'only the header warehouse select remains')
 
-	// 3. Company column on every report table
+	// 3. Company column on every report table (Movements carries a width style)
 	assert.equal(
-		[...descriptor.template.content.matchAll(/<Column header="Company">/g)].length,
+		[...descriptor.template.content.matchAll(/<Column header="Company"(?:\s[^>]*)?>/g)].length,
 		3,
 		'Stock Cards, Stock Balance and Movements each show a Company column',
 	)

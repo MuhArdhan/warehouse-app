@@ -49,6 +49,10 @@ evidence: docs/proofs/2026-11-05-sr-counted-input-protection.md.
 - Follow-up 5 (user): Movements warehouse was an "at <wh>" subtext under Item Name — now a
   dedicated Warehouse column (order Item Code/Name/Warehouse/Company like Balance/Cards);
   footer colspan 3→4. Rebuilt+snapshot synced+restarted; ping OK.
+- Follow-up 6 (user): Movements proportions — numeric columns forced 15% each squeezed
+  Item Name. Removed forced widths; Item Name 18%/min 170px, Warehouse min 180px, Company
+  min 200px, numbers content-sized. Node regression regex updated for styled Company column.
+  (Load-more button briefly centered per user, then reverted to right-aligned.)
 
 ## W63 (2026-12-10) — Inventory Report: Company column + header filters + zero-stock rows — deployed dev, not committed
 - `inventory.py`: `company` ikut di baris Stock Cards (`s.company`), Movements (`tabWarehouse.wh.company`
