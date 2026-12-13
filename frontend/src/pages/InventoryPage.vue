@@ -8,7 +8,7 @@
 // item, nilai dalam Rupiah. Chrome (toolbar/filter/tab) pakai class native
 // gudang.css + ikon lucide; tabel & Select tetap PrimeVue. Tanpa Tailwind —
 // styling via gudang.css + <style> lokal ber-prefix .inv-.
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import ColumnGroup from 'primevue/columngroup'
@@ -127,6 +127,7 @@ function clearFilters() {
 }
 
 watch(company, () => {
+	if (restoring) return
 	warehouse.value = null
 })
 
@@ -137,11 +138,14 @@ function cursorTable(fetcher, extra = () => ({})) {
 		loaded: false, cacheKey: null,
 	})
 	let seq = 0
-	const load = async (append) => {
+	// silent = revalidasi background (pas refresh dari cache): tanpa loading terlihat.
+	const load = async (append, silent = false) => {
 		const mine = ++seq
 		const myKey = append ? t.cacheKey : filterKey.value
-		t.loading = true
-		t.loadingMore = append
+		if (!silent) {
+			t.loading = true
+			t.loadingMore = append
+		}
 		try {
 			const res = await fetcher({
 				...filters.value,
@@ -159,16 +163,17 @@ function cursorTable(fetcher, extra = () => ({})) {
 				t.loaded = true
 				t.cacheKey = myKey
 			}
+			persistNow()
 		} catch (e) {
 			if (mine === seq) toast.error(e.message)
 		} finally {
-			if (mine === seq) {
+			if (mine === seq && !silent) {
 				t.loading = false
 				t.loadingMore = false
 			}
 		}
 	}
-	t.load = () => load(false)
+	t.load = (silent = false) => load(false, silent)
 	t.loadMore = () => {
 		if (t.hasNext && !t.loading) load(true)
 	}
@@ -189,11 +194,87 @@ const balance = cursorTable(fetchStockBalance, searchArgs)
 const tables = { cards, movements: moves, balance }
 const active = computed(() => tables[tab.value])
 
+// ---- cache persisten (localStorage): refresh halaman tampilkan data terakhir
+// seketika tanpa loading; onMounted me-revalidasi diam-diam (silent) tab aktif.
+// TTL 12 jam; tombol Refresh tetap memaksa muat ulang terlihat.
+const PERSIST_KEY = 'warehouse-inventory-cache-v1'
+const PERSIST_TTL = 12 * 60 * 60 * 1000
+let restoring = false
+
+function loadPersisted() {
+	try {
+		const raw = JSON.parse(localStorage.getItem(PERSIST_KEY))
+		if (!raw || raw.v !== 1 || Date.now() - (raw.savedAt || 0) > PERSIST_TTL) return null
+		return raw
+	} catch {
+		return null
+	}
+}
+
+function persistNow() {
+	try {
+		const snap = (t) => (t.loaded
+			? {
+					rows: t.rows, total: t.total, totals: t.totals, nextCursor: t.nextCursor,
+					hasNext: t.hasNext, pageLen: t.pageLen, key: t.cacheKey,
+			  }
+			: null)
+		localStorage.setItem(PERSIST_KEY, JSON.stringify({
+			v: 1,
+			savedAt: Date.now(),
+			tab: tab.value,
+			range: range.value,
+			customFrom: customFrom.value,
+			customTo: customTo.value,
+			company: company.value,
+			warehouse: warehouse.value,
+			item: item.value,
+			itemGroup: itemGroup.value,
+			search: search.value,
+			tables: { cards: snap(cards), movements: snap(moves), balance: snap(balance) },
+		}))
+	} catch {
+		// Kuota penuh / mode privat: cache dilewati, halaman tetap jalan normal.
+	}
+}
+
+const persisted = loadPersisted()
+if (persisted) {
+	restoring = true
+	if (tabs.some((t) => t.value === persisted.tab)) tab.value = persisted.tab
+	if (RANGES.includes(persisted.range)) range.value = persisted.range
+	customFrom.value = persisted.customFrom || ''
+	customTo.value = persisted.customTo || ''
+	company.value = persisted.company ?? null
+	warehouse.value = persisted.warehouse ?? null
+	item.value = persisted.item || ''
+	itemGroup.value = persisted.itemGroup ?? null
+	search.value = persisted.search || ''
+	for (const name of Object.keys(tables)) {
+		const s = persisted.tables?.[name]
+		const t = tables[name]
+		if (s && Array.isArray(s.rows)) {
+			t.rows = s.rows
+			t.total = s.total || 0
+			t.totals = s.totals || null
+			t.nextCursor = s.nextCursor || null
+			t.hasNext = !!s.nextCursor
+			t.pageLen = s.pageLen || 20
+			t.loaded = true
+			t.cacheKey = s.key || null
+		}
+	}
+	nextTick(() => {
+		restoring = false
+	})
+}
+
 // filter berubah -> tab aktif dimuat ulang sekarang; tab lain tetap bawa
 // cacheKey lamanya (beda dari filterKey kini) sehingga di-refetch lazy saat
 // dikunjungi — bukan ditandai basi semua lalu query ulang tanpa perlu.
 let typing = null
 watch([filters, () => search.value.trim()], ([now, s], [before, sBefore] = []) => {
+	if (restoring) return
 	clearTimeout(typing)
 	const reload = () => {
 		active.value.reset()
@@ -213,8 +294,23 @@ watch(tab, () => {
 	}
 })
 
+// Simpan keadaan UI + snapshot tab ke localStorage (terdebounce) agar refresh
+// halaman bisa dirender seketika dari cache.
+let saveTimer = null
+watch([tab, filters, () => search.value], () => {
+	if (restoring) return
+	clearTimeout(saveTimer)
+	saveTimer = setTimeout(persistNow, 300)
+}, { deep: true })
+
 onMounted(async () => {
-	active.value.load()
+	const t = active.value
+	if (t.loaded && t.cacheKey === filterKey.value) {
+		// Dari cache persisten: tampilkan seketika, segarkan diam-diam di background.
+		t.load(true)
+	} else {
+		t.load()
+	}
 	try {
 		const opts = await fetchFilterOptions()
 		companyOptions.value = opts?.companies || []
@@ -309,7 +405,7 @@ async function exportAs(file_format) {
 
 		<div class="panel">
 			<div
-				v-if="active.loading && !active.loadingMore"
+				v-if="active.loading && !active.loadingMore && active.rows.length"
 				class="inv-loading-overlay"
 				role="status"
 				aria-label="Loading"
@@ -426,7 +522,10 @@ async function exportAs(file_format) {
 				<DataTable :value="cards.rows" dataKey="name" class="pv-table pv-table-fit">
 					<template #empty>
 						<div class="empty-inset">
-							<div class="eico"><LayersIcon :size="18" /></div>
+							<div class="eico">
+								<span v-if="cards.loading" class="inv-spinner"></span>
+								<LayersIcon v-else :size="18" />
+							</div>
 							<p class="etitle">{{ cards.loading ? 'Loading…' : 'No stock transactions in this period' }}</p>
 							<p v-if="!cards.loading" class="ehint">Try a different time range or clear the filters.</p>
 						</div>
@@ -526,7 +625,10 @@ async function exportAs(file_format) {
 				>
 					<template #empty>
 						<div class="empty-inset">
-							<div class="eico"><LayersIcon :size="18" /></div>
+							<div class="eico">
+								<span v-if="balance.loading" class="inv-spinner"></span>
+								<LayersIcon v-else :size="18" />
+							</div>
 							<p class="etitle">{{ balance.loading ? 'Loading…' : 'No stock on hand' }}</p>
 							<p v-if="!balance.loading" class="ehint">Try clearing the filters.</p>
 						</div>
@@ -614,7 +716,10 @@ async function exportAs(file_format) {
 				>
 					<template #empty>
 						<div class="empty-inset">
-							<div class="eico"><LayersIcon :size="18" /></div>
+							<div class="eico">
+								<span v-if="moves.loading" class="inv-spinner"></span>
+								<LayersIcon v-else :size="18" />
+							</div>
 							<p class="etitle">{{ moves.loading ? 'Loading…' : 'No inventory found for this period' }}</p>
 							<p v-if="!moves.loading" class="ehint">Try a different time range or clear the filters.</p>
 						</div>
@@ -627,11 +732,13 @@ async function exportAs(file_format) {
 					</Column>
 					<Column header="Item Name">
 						<template #body="{ data }">
-							<div class="inv-ink">
-								{{ data.item_name }} <span class="inv-faint">/ {{ data.uom }}</span>
-							</div>
-							<div class="inv-xs inv-muted">at {{ data.warehouse }}</div>
+							<div class="inv-ink">{{ data.item_name }}</div>
 							<div v-if="data.remarks" class="inv-remarks">{{ data.remarks }}</div>
+						</template>
+					</Column>
+					<Column header="Warehouse">
+						<template #body="{ data }">
+							<span class="inv-nw inv-muted">{{ data.warehouse }}</span>
 						</template>
 					</Column>
 					<Column header="Company">
@@ -672,7 +779,7 @@ async function exportAs(file_format) {
 
 					<ColumnGroup v-if="moves.total" type="footer">
 						<Row>
-							<Column :colspan="3">
+							<Column :colspan="4">
 								<template #footer>
 									<div class="inv-foot-title">Total</div>
 									<div class="inv-foot-sub">all {{ moves.total }} results</div>

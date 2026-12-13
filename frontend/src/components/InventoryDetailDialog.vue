@@ -346,7 +346,7 @@ const desk = (doctype, name) =>
 							</div>
 							<div class="inv-cards-table" :class="{ dim: cards.loading }">
 								<span
-									v-if="cards.loading && !cards.loadingMore"
+									v-if="cards.loading && !cards.loadingMore && cards.rows.length"
 									class="inv-spinner inv-table-spinner"
 									role="status"
 									aria-label="Loading"

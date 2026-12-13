@@ -37,6 +37,18 @@ evidence: docs/proofs/2026-11-05-sr-counted-input-protection.md.
   per-tab cache keyed by `filterKey` (filters+search JSON) replaces mark-all-stale — repeat
   visits with unchanged filters are instant, changed filters refetch only the visited tab.
   Data was already lazy per tab (first visit fetches; chunk code-split). Rebuilt+restarted.
+- Follow-up 3 (user): overlay spinner overlapped the empty-state icon/text (ugly double
+  indicator). Overlay now only over non-empty tables; empty state shows the spinner inside
+  its icon circle instead. Movements Item Name no longer appends "/ <uom>" (qty cells
+  already carry UOM). Rebuilt, snapshot `docker/dev-deploy/20261213-main` re-synced,
+  backend cache cleared + restarted; ping OK.
+- Follow-up 4 (user): refresh must not load again. localStorage cache (`warehouse-inventory-
+  cache-v1`, TTL 12h): tab/filter state + per-tab first snapshot restored instantly on
+  reload, active tab silently revalidated in background (no spinner/dim); manual Refresh
+  still force-loads visibly. Node test mock gained `nextTick`. Rebuilt+snapshot synced.
+- Follow-up 5 (user): Movements warehouse was an "at <wh>" subtext under Item Name — now a
+  dedicated Warehouse column (order Item Code/Name/Warehouse/Company like Balance/Cards);
+  footer colspan 3→4. Rebuilt+snapshot synced+restarted; ping OK.
 
 ## W63 (2026-12-10) — Inventory Report: Company column + header filters + zero-stock rows — deployed dev, not committed
 - `inventory.py`: `company` ikut di baris Stock Cards (`s.company`), Movements (`tabWarehouse.wh.company`

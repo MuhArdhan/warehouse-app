@@ -181,6 +181,7 @@ test('InventoryPage reactivity: filteredWarehouseOptions cascades and resets cor
 		watch: (source, fn) => {
 			watchers.push({ source, fn })
 		},
+		nextTick: () => {},
 		onMounted: (fn) => { onMountedHook = fn },
 		fetchFilterOptions: async () => ({
 			companies: ['Company A', 'Company B'],
