@@ -110,6 +110,12 @@ const filters = computed(() => ({
 	item_group: itemGroup.value || '',
 }))
 
+// Kunci cache per tab: hasil tab hanya dipakai ulang bila kunci ini sama persis
+// dengan saat tab terakhir dimuat. Pindah tab bolak-balik tanpa mengubah
+// filter = instan dari cache; mengubah filter/search = tab itu di-refetch
+// saat dikunjungi (lazy), tab aktif langsung lewat watch di bawah.
+const filterKey = computed(() => JSON.stringify({ f: filters.value, s: search.value.trim() }))
+
 function clearFilters() {
 	item.value = ''
 	itemGroup.value = null
@@ -128,10 +134,12 @@ watch(company, () => {
 function cursorTable(fetcher, extra = () => ({})) {
 	const t = reactive({
 		rows: [], total: 0, totals: null, loading: false, loadingMore: false, pageLen: 20, nextCursor: null, hasNext: false,
+		loaded: false, cacheKey: null,
 	})
 	let seq = 0
 	const load = async (append) => {
 		const mine = ++seq
+		const myKey = append ? t.cacheKey : filterKey.value
 		t.loading = true
 		t.loadingMore = append
 		try {
@@ -147,6 +155,10 @@ function cursorTable(fetcher, extra = () => ({})) {
 			t.totals = res?.totals || null
 			t.nextCursor = res?.next_cursor || null
 			t.hasNext = !!res?.next_cursor
+			if (!append) {
+				t.loaded = true
+				t.cacheKey = myKey
+			}
 		} catch (e) {
 			if (mine === seq) toast.error(e.message)
 		} finally {
@@ -163,6 +175,8 @@ function cursorTable(fetcher, extra = () => ({})) {
 	t.reset = () => {
 		t.nextCursor = null
 		t.hasNext = false
+		t.loaded = false
+		t.cacheKey = null
 		load(false)
 	}
 	return t
@@ -175,14 +189,13 @@ const balance = cursorTable(fetchStockBalance, searchArgs)
 const tables = { cards, movements: moves, balance }
 const active = computed(() => tables[tab.value])
 
-// filter berubah -> tab aktif dimuat ulang, tab lain ditandai basi
-const stale = { cards: true, movements: true, balance: true }
+// filter berubah -> tab aktif dimuat ulang sekarang; tab lain tetap bawa
+// cacheKey lamanya (beda dari filterKey kini) sehingga di-refetch lazy saat
+// dikunjungi — bukan ditandai basi semua lalu query ulang tanpa perlu.
 let typing = null
 watch([filters, () => search.value.trim()], ([now, s], [before, sBefore] = []) => {
 	clearTimeout(typing)
-	for (const k in stale) stale[k] = true
 	const reload = () => {
-		stale[tab.value] = false
 		active.value.reset()
 	}
 	const typed = before && (now.item !== before.item || s !== sBefore)
@@ -192,15 +205,15 @@ watch([filters, () => search.value.trim()], ([now, s], [before, sBefore] = []) =
 		reload()
 	}
 }, { deep: true })
-watch(tab, (t) => {
-	if (stale[t]) {
-		stale[t] = false
-		active.value.reset()
+watch(tab, () => {
+	const t = active.value
+	// Cache hit (kunci sama) = tampilkan baris lama seketika, tanpa query.
+	if (!t.loaded || t.cacheKey !== filterKey.value) {
+		t.reset()
 	}
 })
 
 onMounted(async () => {
-	stale[tab.value] = false
 	active.value.load()
 	try {
 		const opts = await fetchFilterOptions()
@@ -295,8 +308,13 @@ async function exportAs(file_format) {
 		</div>
 
 		<div class="panel">
-			<div v-if="active.loading" class="inv-loading-badge" role="status" aria-label="Loading">
-				<span class="inv-spinner"></span>
+			<div
+				v-if="active.loading && !active.loadingMore"
+				class="inv-loading-overlay"
+				role="status"
+				aria-label="Loading"
+			>
+				<span class="inv-spinner inv-spinner-lg"></span>
 			</div>
 			<!-- toolbar -->
 			<div class="toolbar inv-toolbar">
@@ -409,8 +427,8 @@ async function exportAs(file_format) {
 					<template #empty>
 						<div class="empty-inset">
 							<div class="eico"><LayersIcon :size="18" /></div>
-							<p class="etitle">No stock transactions in this period</p>
-							<p class="ehint">Try a different time range or clear the filters.</p>
+							<p class="etitle">{{ cards.loading ? 'Loading…' : 'No stock transactions in this period' }}</p>
+							<p v-if="!cards.loading" class="ehint">Try a different time range or clear the filters.</p>
 						</div>
 					</template>
 
@@ -509,8 +527,8 @@ async function exportAs(file_format) {
 					<template #empty>
 						<div class="empty-inset">
 							<div class="eico"><LayersIcon :size="18" /></div>
-							<p class="etitle">No stock on hand</p>
-							<p class="ehint">Try clearing the filters.</p>
+							<p class="etitle">{{ balance.loading ? 'Loading…' : 'No stock on hand' }}</p>
+							<p v-if="!balance.loading" class="ehint">Try clearing the filters.</p>
 						</div>
 					</template>
 
@@ -597,8 +615,8 @@ async function exportAs(file_format) {
 					<template #empty>
 						<div class="empty-inset">
 							<div class="eico"><LayersIcon :size="18" /></div>
-							<p class="etitle">No inventory found for this period</p>
-							<p class="ehint">Try a different time range or clear the filters.</p>
+							<p class="etitle">{{ moves.loading ? 'Loading…' : 'No inventory found for this period' }}</p>
+							<p v-if="!moves.loading" class="ehint">Try a different time range or clear the filters.</p>
 						</div>
 					</template>
 
@@ -744,13 +762,12 @@ async function exportAs(file_format) {
 	animation: inv-spin 0.7s linear infinite; vertical-align: -3px;
 }
 @keyframes inv-spin { to { transform: rotate(360deg); } }
-.inv-loading-badge {
-	position: absolute; top: 10px; right: 12px; z-index: 6;
+.inv-loading-overlay {
+	position: absolute; inset: 0; z-index: 6;
 	display: flex; align-items: center; justify-content: center;
-	width: 32px; height: 32px; border-radius: 50%;
-	background: var(--surface, #fff); border: 1px solid var(--line);
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); pointer-events: none;
+	pointer-events: none;
 }
+.inv-spinner-lg { width: 30px; height: 30px; border-width: 3px; }
 
 /* -- popover filter/export (pola styles.css production; fallback ringan
    bila gudang.css belum memuatnya, duplikat tidak konflik) -- */

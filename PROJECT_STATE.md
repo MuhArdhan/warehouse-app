@@ -31,6 +31,12 @@ evidence: docs/proofs/2026-11-05-sr-counted-input-protection.md.
   Rows selector removed, all tabs + dialog); loading spinner added — panel badge while
   loading, button spinner + "Loading…" on append, dialog table overlay + summary dim.
   Rebuilt + frontend restarted on dev; ping OK; bundle verified (no "loaded of" footer text).
+- Follow-up 2 (user): loading not visible on tab switch (small badge + #empty text claimed
+  no data) and every tab switch re-queried. Fixed: centered loading overlay over the panel
+  (suppressed during append, button spinner covers that) + empty-state shows "Loading…";
+  per-tab cache keyed by `filterKey` (filters+search JSON) replaces mark-all-stale — repeat
+  visits with unchanged filters are instant, changed filters refetch only the visited tab.
+  Data was already lazy per tab (first visit fetches; chunk code-split). Rebuilt+restarted.
 
 ## W63 (2026-12-10) — Inventory Report: Company column + header filters + zero-stock rows — deployed dev, not committed
 - `inventory.py`: `company` ikut di baris Stock Cards (`s.company`), Movements (`tabWarehouse.wh.company`
