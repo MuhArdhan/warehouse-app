@@ -52,7 +52,7 @@ const show = defineModel({ type: Boolean, default: false })
 const maximized = ref(false)
 const open = ref({ info: false, summary: true, cards: true })
 const info = ref(null)
-const cards = ref({ rows: [], pageLen: 20, loading: false, nextCursor: null, hasNext: false })
+const cards = ref({ rows: [], pageLen: 20, loading: false, loadingMore: false, nextCursor: null, hasNext: false })
 const exportOpen = ref(false)
 
 // Rentang lokal modal: default dari periode induk, bisa diganti di sini.
@@ -63,6 +63,7 @@ const localTo = ref('')
 let syncingRange = false
 const period = computed(() => ({ from_date: localFrom.value, to_date: localTo.value }))
 const summary = ref(null) // ringkasan rentang lokal; null = tampilkan baris induk
+const summaryLoading = ref(false)
 const displayRow = computed(() => summary.value || props.row)
 
 const dateLabel = computed(() => {
@@ -99,6 +100,7 @@ let seq = 0
 async function loadCards(append = false) {
 	const mine = ++seq
 	cards.value.loading = true
+	cards.value.loadingMore = append
 	try {
 		const res = await fetchStockCards({
 			...period.value,
@@ -115,7 +117,10 @@ async function loadCards(append = false) {
 	} catch (e) {
 		if (mine === seq) toast.error(e.message)
 	} finally {
-		if (mine === seq) cards.value.loading = false
+		if (mine === seq) {
+			cards.value.loading = false
+			cards.value.loadingMore = false
+		}
 	}
 }
 
@@ -130,6 +135,7 @@ const EMPTY_SUMMARY = {
 let summarySeq = 0
 async function loadSummary() {
 	const mine = ++summarySeq
+	summaryLoading.value = true
 	try {
 		const res = await fetchMovements({
 			...period.value,
@@ -141,6 +147,8 @@ async function loadSummary() {
 		summary.value = res?.rows?.[0] || { ...EMPTY_SUMMARY }
 	} catch (e) {
 		if (mine === summarySeq) toast.error(e.message)
+	} finally {
+		if (mine === summarySeq) summaryLoading.value = false
 	}
 }
 
@@ -161,7 +169,7 @@ watch(show, (v) => {
 	open.value = { info: false, summary: true, cards: true }
 	info.value = null
 	summary.value = null
-	cards.value = { rows: [], pageLen: 20, loading: false, nextCursor: null, hasNext: false }
+	cards.value = { rows: [], pageLen: 20, loading: false, loadingMore: false, nextCursor: null, hasNext: false }
 	syncingRange = true
 	localFrom.value = props.period.from_date || ''
 	localTo.value = props.period.to_date || ''
@@ -288,7 +296,7 @@ const desk = (doctype, name) =>
 							Movement Summary
 							<component :is="open.summary ? ChevronUpIcon : ChevronDownIcon" :size="16" :stroke-width="2" />
 						</button>
-						<div v-if="open.summary" class="inv-summary-grid">
+						<div v-if="open.summary" class="inv-summary-grid" :class="{ dim: summaryLoading }">
 							<div
 								v-for="s in SUMMARY"
 								:key="s.key"
@@ -337,6 +345,12 @@ const desk = (doctype, name) =>
 								</div>
 							</div>
 							<div class="inv-cards-table" :class="{ dim: cards.loading }">
+								<span
+									v-if="cards.loading && !cards.loadingMore"
+									class="inv-spinner inv-table-spinner"
+									role="status"
+									aria-label="Loading"
+								></span>
 								<DataTable :value="cards.rows" dataKey="name" class="pv-table pv-table-modal">
 									<template #empty>
 										<p class="inv-cards-empty">
@@ -417,24 +431,10 @@ const desk = (doctype, name) =>
 									</Column>
 								</DataTable>
 							</div>
-							<div class="inv-loadmore">
-								<span class="inv-muted">{{ cards.rows.length }} loaded</span>
-								<label class="inv-pagesize">
-									Rows
-									<select v-model.number="cards.pageLen" class="select" @change="loadCards()">
-										<option :value="20">20</option>
-										<option :value="50">50</option>
-										<option :value="100">100</option>
-									</select>
-								</label>
-								<button
-									v-if="cards.hasNext"
-									type="button"
-									class="btn"
-									:disabled="cards.loading"
-									@click="loadMoreCards"
-								>
-									Load more
+							<div v-if="cards.hasNext" class="inv-loadmore">
+								<button type="button" class="btn" :disabled="cards.loading" @click="loadMoreCards">
+									<span v-if="cards.loadingMore" class="inv-spinner"></span>
+									{{ cards.loadingMore ? 'Loading…' : 'Load more' }}
 								</button>
 							</div>
 						</div>
@@ -531,10 +531,14 @@ const desk = (doctype, name) =>
 .inv-cards-wrap { margin-top: 12px; }
 .inv-cards-tools { display: flex; justify-content: flex-end; margin-bottom: 12px; }
 .inv-cards-table {
+	position: relative;
 	overflow: hidden; border: 1px solid var(--line); border-radius: 10px;
 	transition: opacity 0.15s ease;
 }
 .inv-cards-table.dim { opacity: 0.5; }
+.inv-table-spinner { position: absolute; top: calc(50% - 9px); left: calc(50% - 9px); width: 18px; height: 18px; z-index: 2; }
+.inv-summary-grid { transition: opacity 0.15s ease; }
+.inv-summary-grid.dim { opacity: 0.5; }
 .inv-cards-empty { margin: 0; padding: 40px 24px; text-align: center; font-size: 13px; color: var(--faint); }
 .inv-stamp { color: var(--muted); }
 .inv-stamp-row { display: flex; align-items: center; gap: 6px; }

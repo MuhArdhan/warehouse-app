@@ -127,12 +127,13 @@ watch(company, () => {
 // ---- tabel cursor per tab (Load more: baris menumpuk, tanpa nomor halaman) ----
 function cursorTable(fetcher, extra = () => ({})) {
 	const t = reactive({
-		rows: [], total: 0, totals: null, loading: false, pageLen: 20, nextCursor: null, hasNext: false,
+		rows: [], total: 0, totals: null, loading: false, loadingMore: false, pageLen: 20, nextCursor: null, hasNext: false,
 	})
 	let seq = 0
 	const load = async (append) => {
 		const mine = ++seq
 		t.loading = true
+		t.loadingMore = append
 		try {
 			const res = await fetcher({
 				...filters.value,
@@ -149,7 +150,10 @@ function cursorTable(fetcher, extra = () => ({})) {
 		} catch (e) {
 			if (mine === seq) toast.error(e.message)
 		} finally {
-			if (mine === seq) t.loading = false
+			if (mine === seq) {
+				t.loading = false
+				t.loadingMore = false
+			}
 		}
 	}
 	t.load = () => load(false)
@@ -291,6 +295,9 @@ async function exportAs(file_format) {
 		</div>
 
 		<div class="panel">
+			<div v-if="active.loading" class="inv-loading-badge" role="status" aria-label="Loading">
+				<span class="inv-spinner"></span>
+			</div>
 			<!-- toolbar -->
 			<div class="toolbar inv-toolbar">
 				<div class="dseg" role="tablist" aria-label="Report type">
@@ -484,24 +491,10 @@ async function exportAs(file_format) {
 						</template>
 					</Column>
 				</DataTable>
-				<div class="inv-loadmore">
-					<span class="inv-muted">{{ cards.rows.length }} loaded</span>
-					<label class="inv-pagesize">
-						Rows
-						<select v-model.number="cards.pageLen" class="select" @change="cards.reset()">
-							<option :value="20">20</option>
-							<option :value="50">50</option>
-							<option :value="100">100</option>
-						</select>
-					</label>
-					<button
-						v-if="cards.hasNext"
-						type="button"
-						class="btn"
-						:disabled="cards.loading"
-						@click="cards.loadMore()"
-					>
-						Load more
+				<div v-if="cards.hasNext" class="inv-loadmore">
+					<button type="button" class="btn" :disabled="cards.loading" @click="cards.loadMore()">
+						<span v-if="cards.loadingMore" class="inv-spinner"></span>
+						{{ cards.loadingMore ? 'Loading…' : 'Load more' }}
 					</button>
 				</div>
 			</div>
@@ -585,26 +578,10 @@ async function exportAs(file_format) {
 						</Row>
 					</ColumnGroup>
 				</DataTable>
-				<div class="inv-loadmore">
-					<span class="inv-muted">
-						{{ balance.rows.length }} loaded<template v-if="balance.total"> of {{ balance.total }} results</template>
-					</span>
-					<label class="inv-pagesize">
-						Rows
-						<select v-model.number="balance.pageLen" class="select" @change="balance.reset()">
-							<option :value="20">20</option>
-							<option :value="50">50</option>
-							<option :value="100">100</option>
-						</select>
-					</label>
-					<button
-						v-if="balance.hasNext"
-						type="button"
-						class="btn"
-						:disabled="balance.loading"
-						@click="balance.loadMore()"
-					>
-						Load more
+				<div v-if="balance.hasNext" class="inv-loadmore">
+					<button type="button" class="btn" :disabled="balance.loading" @click="balance.loadMore()">
+						<span v-if="balance.loadingMore" class="inv-spinner"></span>
+						{{ balance.loadingMore ? 'Loading…' : 'Load more' }}
 					</button>
 				</div>
 			</div>
@@ -694,26 +671,10 @@ async function exportAs(file_format) {
 						</Row>
 					</ColumnGroup>
 				</DataTable>
-				<div class="inv-loadmore">
-					<span class="inv-muted">
-						{{ moves.rows.length }} loaded<template v-if="moves.total"> of {{ moves.total }} results</template>
-					</span>
-					<label class="inv-pagesize">
-						Rows
-						<select v-model.number="moves.pageLen" class="select" @change="moves.reset()">
-							<option :value="20">20</option>
-							<option :value="50">50</option>
-							<option :value="100">100</option>
-						</select>
-					</label>
-					<button
-						v-if="moves.hasNext"
-						type="button"
-						class="btn"
-						:disabled="moves.loading"
-						@click="moves.loadMore()"
-					>
-						Load more
+				<div v-if="moves.hasNext" class="inv-loadmore">
+					<button type="button" class="btn" :disabled="moves.loading" @click="moves.loadMore()">
+						<span v-if="moves.loadingMore" class="inv-spinner"></span>
+						{{ moves.loadingMore ? 'Loading…' : 'Load more' }}
 					</button>
 				</div>
 			</div>
@@ -768,12 +729,28 @@ async function exportAs(file_format) {
 .inv-pane { transition: opacity 0.15s ease; }
 .inv-pane.dim { opacity: 0.5; }
 
-/* -- footer Load more (cursor pagination) -- */
+/* -- footer Load more (cursor pagination): tombol saja, rata kanan -- */
 .inv-loadmore {
-	display: flex; align-items: center; gap: 12px;
-	padding: 10px 12px; border-top: 1px solid var(--line); font-size: 12.5px;
+	display: flex; justify-content: flex-end;
+	padding: 10px 12px; border-top: 1px solid var(--line);
 }
-.inv-pagesize { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
+.inv-loadmore .btn { display: inline-flex; align-items: center; gap: 8px; }
+
+/* -- indikator loading: spinner berputar (badge panel + tombol + tabel modal) -- */
+.inv-spinner {
+	display: inline-block; flex: none;
+	width: 16px; height: 16px; border-radius: 50%;
+	border: 2px solid var(--line2, #d1d5db); border-top-color: var(--brand, #1b7bd5);
+	animation: inv-spin 0.7s linear infinite; vertical-align: -3px;
+}
+@keyframes inv-spin { to { transform: rotate(360deg); } }
+.inv-loading-badge {
+	position: absolute; top: 10px; right: 12px; z-index: 6;
+	display: flex; align-items: center; justify-content: center;
+	width: 32px; height: 32px; border-radius: 50%;
+	background: var(--surface, #fff); border: 1px solid var(--line);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); pointer-events: none;
+}
 
 /* -- popover filter/export (pola styles.css production; fallback ringan
    bila gudang.css belum memuatnya, duplikat tidak konflik) -- */
@@ -790,6 +767,7 @@ async function exportAs(file_format) {
 .inv-exportpanel { width: 200px; }
 .inv-exportpanel .btn { justify-content: flex-start; width: 100%; }
 .inv-page .panel {
+	position: relative;
 	background: #fff;
 	border-radius: 8px;
 	box-shadow: none;

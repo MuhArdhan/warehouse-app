@@ -3,7 +3,7 @@
 Compressed 2026-11-06. Prior history: `git show 810dacc:PROJECT_STATE.md`, TASKS.md (W1–W46); W49
 evidence: docs/proofs/2026-11-05-sr-counted-input-protection.md.
 
-## W64 (2026-12-13) — Inventory date range + cursor pagination — implemented, commit pending approval
+## W64 (2026-12-13) — Inventory date range + cursor pagination — committed bf28060, installed dev.localhost
 - Decision (user): all tabs (Balance/Cards/Movements) + detail dialog use the active date
   range; Load-more append UX (no page numbers); Stock Balance date = as-of `to_date`.
 - Backend `inventory.py`: OFFSET page → opaque JSON cursor (cards: posting+creation+name
@@ -16,9 +16,21 @@ evidence: docs/proofs/2026-11-05-sr-counted-input-protection.md.
   dialog gets its own DateRangeField + summary refetch, "Invalid Date" guard ("All dates"),
   dialog summary zeroes instead of showing parent-period numbers, `auto-filter-focus` ×3.
 - Evidence: pytest company+remarks 38/38; node inventory+handover 14/14; `npm run build` OK;
-  cursor SQL shapes executed on bia MariaDB (no overlap). NOT browser-verified: dev stack
-  pre-broken (`pos_next.hooks` missing in container, web unhealthy), bia DB lacks W21 field.
-  Deploy: rebuild/restart python workers + frontend assets per stack; commit on approval.
+  cursor SQL shapes executed on bia MariaDB (no overlap).
+- Install dev.localhost (2026-12-13): dev container's `pos_next` package was an empty dir in
+  the image (web unhealthy) — repaired by copying host `pos_next/pos_next` package into the
+  container (container-local; image rebuild would need the same fix at build). Then
+  `bench --site dev.localhost migrate` SUCCESS, clear-cache, restarted backend/queues/
+  scheduler/websocket/frontend (backend healthy again). warehouse_app is bind-mounted, so
+  commit bf28060 code + committed SPA assets went live with the restart; no `bench build`.
+  Evidence: ping pong; `/gudang/inventory` 301→login (unauth); endpoints as Administrator —
+  cards cursor 0 overlap, movements total 5,668, balance now total 5,113 (reserved present),
+  as-of 2026-12-12 total 5,668 (reserved null), as-of qty cross-check vs movements ending OK.
+  Browser click-through still unchecked (login as a real user needed).
+- Follow-up same day (user): loadmore footer simplified to the button only (count text +
+  Rows selector removed, all tabs + dialog); loading spinner added — panel badge while
+  loading, button spinner + "Loading…" on append, dialog table overlay + summary dim.
+  Rebuilt + frontend restarted on dev; ping OK; bundle verified (no "loaded of" footer text).
 
 ## W63 (2026-12-10) — Inventory Report: Company column + header filters + zero-stock rows — deployed dev, not committed
 - `inventory.py`: `company` ikut di baris Stock Cards (`s.company`), Movements (`tabWarehouse.wh.company`
