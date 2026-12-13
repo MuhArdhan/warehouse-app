@@ -1,8 +1,9 @@
 <script setup>
 // Halaman Inventory Report (W40, redesign W41). Tiga tab di atas ledger
 // native: Stock Cards (satu baris per SLE), Inventory Movements
-// (Beginning/IN/OUT/Ending per item+gudang) dan Stock Balance (saldo Bin saat
-// ini). Semua tabel lazy — paginasi, filter, agregasi di server
+// (Beginning/IN/OUT/Ending per item+gudang) dan Stock Balance (saldo Bin
+// sekarang / saldo per tanggal). Semua tabel cursor (Load more) — filter,
+// agregasi di server
 // (warehouse_app.warehouse_app.inventory). Qty dalam Default Inventory UOM
 // item, nilai dalam Rupiah. Chrome (toolbar/filter/tab) pakai class native
 // gudang.css + ikon lucide; tabel & Select tetap PrimeVue. Tanpa Tailwind —
@@ -83,8 +84,10 @@ const period = computed(() => {
 
 const periodLabel = computed(() => {
 	const { from_date, to_date } = period.value
-	if (!from_date) return ''
 	const f = (x) => dayjs(x).format('DD MMM YYYY')
+	// Balance = saldo per tanggal: hanya to_date yang dipakai server.
+	if (tab.value === 'balance') return to_date ? `as of ${f(to_date)}` : ''
+	if (!from_date) return ''
 	return from_date === to_date ? f(from_date) : `${f(from_date)} – ${f(to_date)}`
 })
 
@@ -121,46 +124,50 @@ watch(company, () => {
 	warehouse.value = null
 })
 
-// ---- tabel lazy per tab ----
-function lazyTable(fetcher, extra = () => ({})) {
-	const t = reactive({ rows: [], total: 0, totals: null, loading: false, first: 0, pageLen: 20 })
+// ---- tabel cursor per tab (Load more: baris menumpuk, tanpa nomor halaman) ----
+function cursorTable(fetcher, extra = () => ({})) {
+	const t = reactive({
+		rows: [], total: 0, totals: null, loading: false, pageLen: 20, nextCursor: null, hasNext: false,
+	})
 	let seq = 0
-	t.load = async () => {
+	const load = async (append) => {
 		const mine = ++seq
 		t.loading = true
 		try {
 			const res = await fetcher({
 				...filters.value,
 				...extra(),
-				page: Math.floor(t.first / t.pageLen) + 1,
 				page_len: t.pageLen,
+				cursor: append ? t.nextCursor || '' : '',
 			})
 			if (mine !== seq) return // respons basi dari filter sebelumnya
-			t.rows = res?.rows || []
+			t.rows = append ? [...t.rows, ...(res?.rows || [])] : res?.rows || []
 			t.total = res?.total || 0
 			t.totals = res?.totals || null
+			t.nextCursor = res?.next_cursor || null
+			t.hasNext = !!res?.next_cursor
 		} catch (e) {
 			if (mine === seq) toast.error(e.message)
 		} finally {
 			if (mine === seq) t.loading = false
 		}
 	}
-	t.onPage = (e) => {
-		t.first = e.first
-		t.pageLen = e.rows
-		t.load()
+	t.load = () => load(false)
+	t.loadMore = () => {
+		if (t.hasNext && !t.loading) load(true)
 	}
 	t.reset = () => {
-		t.first = 0
-		t.load()
+		t.nextCursor = null
+		t.hasNext = false
+		load(false)
 	}
 	return t
 }
 
 const searchArgs = () => ({ search: search.value.trim(), search_by: 'name' })
-const cards = lazyTable(fetchStockCards, searchArgs)
-const moves = lazyTable(fetchMovements, searchArgs)
-const balance = lazyTable(fetchStockBalance, searchArgs)
+const cards = cursorTable(fetchStockCards, searchArgs)
+const moves = cursorTable(fetchMovements, searchArgs)
+const balance = cursorTable(fetchStockBalance, searchArgs)
 const tables = { cards, movements: moves, balance }
 const active = computed(() => tables[tab.value])
 
@@ -240,9 +247,6 @@ async function exportAs(file_format) {
 	}
 }
 
-const PAGINATOR =
-	'CurrentPageReport FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown'
-const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 </script>
 
 <template>
@@ -253,7 +257,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 				<h1>Inventory Report</h1>
 				<p class="sub">
 					Stock ledger movements and balances per item and warehouse
-					<span v-if="periodLabel && tab !== 'balance'">· {{ periodLabel }}</span>
+					<span v-if="periodLabel">· {{ periodLabel }}</span>
 				</p>
 			</div>
 			<div class="ph-filters">
@@ -266,6 +270,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 						class="pv-select inv-filter-select inv-company-select"
 						showClear
 						filter
+						auto-filter-focus
 						filterPlaceholder="Search company..."
 					/>
 				</label>
@@ -278,6 +283,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 						class="pv-select inv-filter-select inv-warehouse-select"
 						showClear
 						filter
+						auto-filter-focus
 						filterPlaceholder="Search warehouse..."
 					/>
 				</label>
@@ -322,9 +328,9 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 					<div v-if="showFilters" class="popoverlay" @click="showFilters = false"></div>
 					<Transition name="pop">
 						<div v-if="showFilters" class="filterpanel">
-							<!-- rentang waktu: hanya berguna utk ledger (cards/movements),
-							     Stock Balance = posisi kini tanpa periode -->
-							<div v-if="tab !== 'balance'" class="ffield">
+							<!-- rentang waktu semua tab; Stock Balance memakai to_date
+							     (saldo per tanggal, from_date diabaikan server) -->
+							<div class="ffield">
 								<label>Time Range</label>
 								<select v-model="range" class="select" aria-label="Time range">
 									<option v-for="r in RANGES" :key="r" :value="r">{{ r }}</option>
@@ -349,6 +355,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 									class="pv-select inv-wfull"
 									showClear
 									filter
+									auto-filter-focus
 								/>
 							</div>
 							<button type="button" class="btn filter-clear" :disabled="!activeFilterCount" @click="clearFilters">
@@ -391,20 +398,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 
 			<!-- Stock Cards -->
 			<div v-if="tab === 'cards'" class="inv-pane" :class="{ dim: cards.loading }">
-				<DataTable
-					:value="cards.rows"
-					dataKey="name"
-					lazy
-					paginator
-					:first="cards.first"
-					:rows="cards.pageLen"
-					:totalRecords="cards.total"
-					:rowsPerPageOptions="[20, 50, 100]"
-					:paginatorTemplate="PAGINATOR"
-					:currentPageReportTemplate="PAGE_REPORT"
-					class="pv-table pv-table-fit"
-					@page="cards.onPage"
-				>
+				<DataTable :value="cards.rows" dataKey="name" class="pv-table pv-table-fit">
 					<template #empty>
 						<div class="empty-inset">
 							<div class="eico"><LayersIcon :size="18" /></div>
@@ -490,6 +484,26 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 						</template>
 					</Column>
 				</DataTable>
+				<div class="inv-loadmore">
+					<span class="inv-muted">{{ cards.rows.length }} loaded</span>
+					<label class="inv-pagesize">
+						Rows
+						<select v-model.number="cards.pageLen" class="select" @change="cards.reset()">
+							<option :value="20">20</option>
+							<option :value="50">50</option>
+							<option :value="100">100</option>
+						</select>
+					</label>
+					<button
+						v-if="cards.hasNext"
+						type="button"
+						class="btn"
+						:disabled="cards.loading"
+						@click="cards.loadMore()"
+					>
+						Load more
+					</button>
+				</div>
 			</div>
 
 			<!-- Stock Balance -->
@@ -497,16 +511,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 				<DataTable
 					:value="balance.rows"
 					:dataKey="(r) => r.item_code + '|' + r.warehouse"
-					lazy
-					paginator
-					:first="balance.first"
-					:rows="balance.pageLen"
-					:totalRecords="balance.total"
-					:rowsPerPageOptions="[20, 50, 100]"
-					:paginatorTemplate="PAGINATOR"
-					:currentPageReportTemplate="PAGE_REPORT"
 					class="pv-table pv-table-fit"
-					@page="balance.onPage"
 				>
 					<template #empty>
 						<div class="empty-inset">
@@ -544,7 +549,9 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 					</Column>
 					<Column v-for="c in BALANCE_QTY" :key="c.key" :header="c.label" headerClass="num" bodyClass="num">
 						<template #body="{ data }">
-							<span class="inv-num" :class="[data[c.key] < 0 ? 'inv-bad' : 'inv-ink', c.key === 'actual_qty' ? 'inv-med' : '']">
+							<!-- null = tidak ada riwayatnya pd saldo per tanggal (Reserved/Projected) -->
+							<span v-if="data[c.key] == null" class="inv-faint">-</span>
+							<span v-else class="inv-num" :class="[data[c.key] < 0 ? 'inv-bad' : 'inv-ink', c.key === 'actual_qty' ? 'inv-med' : '']">
 								{{ fmtQty(data[c.key]) }}
 							</span>
 						</template>
@@ -578,6 +585,28 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 						</Row>
 					</ColumnGroup>
 				</DataTable>
+				<div class="inv-loadmore">
+					<span class="inv-muted">
+						{{ balance.rows.length }} loaded<template v-if="balance.total"> of {{ balance.total }} results</template>
+					</span>
+					<label class="inv-pagesize">
+						Rows
+						<select v-model.number="balance.pageLen" class="select" @change="balance.reset()">
+							<option :value="20">20</option>
+							<option :value="50">50</option>
+							<option :value="100">100</option>
+						</select>
+					</label>
+					<button
+						v-if="balance.hasNext"
+						type="button"
+						class="btn"
+						:disabled="balance.loading"
+						@click="balance.loadMore()"
+					>
+						Load more
+					</button>
+				</div>
 			</div>
 
 			<!-- Inventory Movements -->
@@ -585,16 +614,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 				<DataTable
 					:value="moves.rows"
 					:dataKey="(r) => r.item_code + '|' + r.warehouse"
-					lazy
-					paginator
-					:first="moves.first"
-					:rows="moves.pageLen"
-					:totalRecords="moves.total"
-					:rowsPerPageOptions="[20, 50, 100]"
-					:paginatorTemplate="PAGINATOR"
-					:currentPageReportTemplate="PAGE_REPORT"
 					class="pv-table pv-table-fit pv-table-click"
-					@page="moves.onPage"
 					@row-click="openDetail"
 				>
 					<template #empty>
@@ -674,6 +694,28 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 						</Row>
 					</ColumnGroup>
 				</DataTable>
+				<div class="inv-loadmore">
+					<span class="inv-muted">
+						{{ moves.rows.length }} loaded<template v-if="moves.total"> of {{ moves.total }} results</template>
+					</span>
+					<label class="inv-pagesize">
+						Rows
+						<select v-model.number="moves.pageLen" class="select" @change="moves.reset()">
+							<option :value="20">20</option>
+							<option :value="50">50</option>
+							<option :value="100">100</option>
+						</select>
+					</label>
+					<button
+						v-if="moves.hasNext"
+						type="button"
+						class="btn"
+						:disabled="moves.loading"
+						@click="moves.loadMore()"
+					>
+						Load more
+					</button>
+				</div>
 			</div>
 		</div>
 
@@ -726,6 +768,13 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 .inv-pane { transition: opacity 0.15s ease; }
 .inv-pane.dim { opacity: 0.5; }
 
+/* -- footer Load more (cursor pagination) -- */
+.inv-loadmore {
+	display: flex; align-items: center; gap: 12px;
+	padding: 10px 12px; border-top: 1px solid var(--line); font-size: 12.5px;
+}
+.inv-pagesize { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
+
 /* -- popover filter/export (pola styles.css production; fallback ringan
    bila gudang.css belum memuatnya, duplikat tidak konflik) -- */
 .inv-page .popoverlay { position: fixed; inset: 0; z-index: 20; }
@@ -757,7 +806,7 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 .ph-filter .inv-filter-select,
 .ph-warehouse .inv-warehouse-select { min-width: 14rem; }
 
-/* -- mobile ≤820px: kepala tumpuk, tab geser menyamping, paginator ringkas -- */
+/* -- mobile ≤820px: kepala tumpuk, tab geser menyamping -- */
 @media (max-width: 820px) {
   .inv-page .page-head { flex-direction: column; align-items: stretch; gap: 10px; }
   .inv-page .ph-filters { width: 100%; flex-direction: column; align-items: stretch; gap: 8px; margin-top: 0; }
@@ -774,7 +823,6 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
   /* tabel ledger tetap geser menyamping di dalam kartu (sengaja) — sel dirapatkan */
   .inv-page .pv-table .p-datatable-thead > tr > th,
   .inv-page .pv-table .p-datatable-tbody > tr > td { padding: 0.5rem 0.6rem; }
-  .inv-page .p-paginator .p-paginator-current { display: none; }
   /* popover mobile: sheet selebar kartu, di bawah toolbar (anchor toolbar —
      jangan ke tombol: posisinya geser saat toolbar wrap; .panel berkaca
      dengan backdrop-filter tak bisa jadi anchor fixed) */
@@ -845,17 +893,6 @@ const PAGE_REPORT = 'Showing {first} to {last} of {totalRecords} results'
 	font-size: 0.875rem;
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
-}
-
-/* -- Paginator -- */
-.pv-table .p-paginator {
-	background: transparent;
-	border: 0;
-	border-top: 1px solid var(--line);
-	border-radius: 0;
-	padding: 0.5rem 0.75rem;
-	color: var(--muted);
-	font-size: 12px;
 }
 
 /* -- kolom angka rata kanan -- */

@@ -198,11 +198,12 @@ def _run_gate(check):
 	first = cards["rows"][0] if cards["rows"] else {}
 	check(
 		"stock_cards_day",
-		cards["total"] == 4
+		len(cards["rows"]) == 4
+		and not cards["has_next"]
 		and abs(first.get("qty_out", 0) - 2.5) < 1e-6
 		and abs(first.get("qty_after", 0) + 1) < 1e-6
 		and abs(cards["rows"][-1]["qty_in"] - 1) < 1e-6,
-		f"total={cards['total']}, first={first}",
+		f"rows={len(cards['rows'])}, first={first}",
 	)
 
 	# stock_balance: qty & rate dalam UOM inventaris (faktor 12) -> -12 stock UOM = -1
@@ -236,7 +237,7 @@ def _run_gate(check):
 		"export_balance",
 		item.name in balance_csv
 		and balance_csv.count("\n") == 3  # header + 1 baris + Total
-		and frappe.response.get("filename") == "Stock Balance.csv",
+		and frappe.response.get("filename") == f"Stock Balance as-of {today}.csv",
 		f"csv_lines={balance_csv.count(chr(10))}, filename={frappe.response.get('filename')}",
 	)
 	frappe.response.clear()

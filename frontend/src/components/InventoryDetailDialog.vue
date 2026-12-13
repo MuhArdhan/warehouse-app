@@ -1,19 +1,21 @@
 <script setup>
 // Modal detail Inventory Movements (W40-3, redesign W41): satu item+gudang
-// dalam periode aktif. Ringkasan dari baris tabel induk (tanpa fetch ulang);
-// Stock Cards lazy per halaman (endpoint stock_cards + item_code persis);
+// dalam rentang lokal (default = periode induk, bisa diganti di modal).
+// Ringkasan di-fetch utk rentang lokal (endpoint movements item_code persis);
+// Stock Cards cursor/Load more (endpoint stock_cards + item_code persis);
 // Inventory Information dimuat saat accordion pertama kali dibuka.
 // Dialog/DataTable/Tooltip tetap PrimeVue; chrome (header/accordion/tombol)
 // native gudang.css + ikon lucide. Tanpa Tailwind — styling via gudang.css +
 // <style> lokal ber-prefix .inv- (skin .pv-table/.pv-select/.inv-dialog
 // didefinisikan non-scoped di InventoryPage.vue).
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import Dialog from 'primevue/dialog'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import Tooltip from 'primevue/tooltip'
 import dayjs from 'dayjs'
-import { fetchStockCards, fetchInventoryInfo, downloadExport } from '@/data/inventory'
+import DateRangeField from '@/components/DateRangeField.vue'
+import { fetchStockCards, fetchMovements, fetchInventoryInfo, downloadExport } from '@/data/inventory'
 import { fmtQty, fmtRp, fmtDate } from '@/lib/format'
 import { toast } from '@/lib/toast'
 
@@ -50,13 +52,30 @@ const show = defineModel({ type: Boolean, default: false })
 const maximized = ref(false)
 const open = ref({ info: false, summary: true, cards: true })
 const info = ref(null)
-const cards = ref({ rows: [], total: 0, first: 0, pageLen: 20, loading: false })
+const cards = ref({ rows: [], pageLen: 20, loading: false, nextCursor: null, hasNext: false })
 const exportOpen = ref(false)
 
+// Rentang lokal modal: default dari periode induk, bisa diganti di sini.
+// Kosong = semua tanggal (server: tanpa batas) — labelnya "All dates",
+// bukan "Invalid Date" (bug lama saat Custom induk kosong).
+const localFrom = ref('')
+const localTo = ref('')
+let syncingRange = false
+const period = computed(() => ({ from_date: localFrom.value, to_date: localTo.value }))
+const summary = ref(null) // ringkasan rentang lokal; null = tampilkan baris induk
+const displayRow = computed(() => summary.value || props.row)
+
 const dateLabel = computed(() => {
-	const f = (d) => dayjs(d).format('ddd, D MMM YYYY')
-	const { from_date, to_date } = props.period
-	return `${f(from_date)} 00:00 ~ ${f(to_date)} 23:59`
+	const f = (d) => {
+		const x = d ? dayjs(d) : null
+		return x && x.isValid() ? x.format('ddd, D MMM YYYY') : null
+	}
+	const a = f(localFrom.value)
+	const b = f(localTo.value)
+	if (a && b) return `${a} 00:00 ~ ${b} 23:59`
+	if (a) return `${a} 00:00 ~ ...`
+	if (b) return `... ~ ${b} 23:59`
+	return 'All dates'
 })
 
 const SUMMARY = [
@@ -77,20 +96,22 @@ const VOUCHER_ICON = {
 }
 
 let seq = 0
-async function loadCards() {
+async function loadCards(append = false) {
 	const mine = ++seq
 	cards.value.loading = true
 	try {
 		const res = await fetchStockCards({
-			...props.period,
+			...period.value,
 			item_code: props.row.item_code,
 			warehouse: props.row.warehouse,
-			page: Math.floor(cards.value.first / cards.value.pageLen) + 1,
 			page_len: cards.value.pageLen,
+			cursor: append ? cards.value.nextCursor || '' : '',
 		})
 		if (mine !== seq) return
-		cards.value.rows = res?.rows || []
-		cards.value.total = res?.total || 0
+		const fetched = res?.rows || []
+		cards.value.rows = append ? [...cards.value.rows, ...fetched] : fetched
+		cards.value.nextCursor = res?.next_cursor || null
+		cards.value.hasNext = !!res?.next_cursor
 	} catch (e) {
 		if (mine === seq) toast.error(e.message)
 	} finally {
@@ -98,10 +119,29 @@ async function loadCards() {
 	}
 }
 
-function onPage(e) {
-	cards.value.first = e.first
-	cards.value.pageLen = e.rows
-	loadCards()
+function loadMoreCards() {
+	if (cards.value.hasNext && !cards.value.loading) loadCards(true)
+}
+
+const EMPTY_SUMMARY = {
+	begin_qty: 0, begin_value: 0, in_qty: 0, in_value: 0,
+	out_qty: 0, out_value: 0, end_qty: 0, end_value: 0,
+}
+let summarySeq = 0
+async function loadSummary() {
+	const mine = ++summarySeq
+	try {
+		const res = await fetchMovements({
+			...period.value,
+			item_code: props.row.item_code,
+			warehouse: props.row.warehouse,
+			page_len: 20,
+		})
+		if (mine !== summarySeq) return
+		summary.value = res?.rows?.[0] || { ...EMPTY_SUMMARY }
+	} catch (e) {
+		if (mine === summarySeq) toast.error(e.message)
+	}
 }
 
 async function toggleInfo() {
@@ -120,11 +160,31 @@ watch(show, (v) => {
 	maximized.value = false
 	open.value = { info: false, summary: true, cards: true }
 	info.value = null
-	cards.value = { rows: [], total: 0, first: 0, pageLen: 20, loading: false }
+	summary.value = null
+	cards.value = { rows: [], pageLen: 20, loading: false, nextCursor: null, hasNext: false }
+	syncingRange = true
+	localFrom.value = props.period.from_date || ''
+	localTo.value = props.period.to_date || ''
+	nextTick(() => {
+		syncingRange = false
+	})
 	loadCards()
+	loadSummary()
 })
 
-const pair = () => ({ ...props.period, item_code: props.row.item_code, warehouse: props.row.warehouse })
+// Rentang diganti user di modal -> muat ulang cards + ringkasan utk rentang itu.
+// Ringkasan dikosongkan (bukan null): angka periode lama tak boleh tampil di
+// bawah label periode baru — nol tampil sampai fetch selesai/gagal.
+watch([localFrom, localTo], () => {
+	if (syncingRange || !show.value || !props.row) return
+	summary.value = { ...EMPTY_SUMMARY }
+	cards.value.nextCursor = null
+	cards.value.hasNext = false
+	loadCards()
+	loadSummary()
+})
+
+const pair = () => ({ ...period.value, item_code: props.row.item_code, warehouse: props.row.warehouse })
 
 const exporting = ref(false)
 async function exportAs(file_format) {
@@ -169,6 +229,13 @@ const desk = (doctype, name) =>
 						<div class="inv-modal-wh">at {{ row.warehouse }}</div>
 						<div class="inv-modal-date">
 							Date: <span class="inv-modal-period">{{ dateLabel }}</span>
+						</div>
+						<div class="inv-modal-range">
+							<DateRangeField
+								v-model:from="localFrom"
+								v-model:to="localTo"
+								placeholder="All dates"
+							/>
 						</div>
 					</div>
 					<div class="inv-modal-tools">
@@ -226,7 +293,7 @@ const desk = (doctype, name) =>
 								v-for="s in SUMMARY"
 								:key="s.key"
 								class="inv-sum-card"
-								:class="{ 'inv-sum-neg': s.key === 'end' && (row.end_qty < 0 || row.end_value < 0) }"
+								:class="{ 'inv-sum-neg': s.key === 'end' && (displayRow.end_qty < 0 || displayRow.end_value < 0) }"
 							>
 								<div class="inv-sum-main">
 									<div class="inv-sum-label">
@@ -234,11 +301,11 @@ const desk = (doctype, name) =>
 										{{ s.label }}
 									</div>
 									<div class="inv-sum-qty">
-										{{ fmtQty(row[s.key + '_qty']) }}
+										{{ fmtQty(displayRow[s.key + '_qty']) }}
 										<span class="inv-sum-uom">{{ row.uom }}</span>
 									</div>
 								</div>
-								<div class="inv-sum-val">{{ fmtRp(row[s.key + '_value']) }}</div>
+								<div class="inv-sum-val">{{ fmtRp(displayRow[s.key + '_value']) }}</div>
 							</div>
 						</div>
 					</section>
@@ -270,20 +337,7 @@ const desk = (doctype, name) =>
 								</div>
 							</div>
 							<div class="inv-cards-table" :class="{ dim: cards.loading }">
-								<DataTable
-									:value="cards.rows"
-									dataKey="name"
-									lazy
-									paginator
-									:first="cards.first"
-									:rows="cards.pageLen"
-									:totalRecords="cards.total"
-									:rowsPerPageOptions="[20, 50, 100]"
-									paginatorTemplate="CurrentPageReport FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown"
-									currentPageReportTemplate="Showing {first} to {last} of {totalRecords} results"
-									class="pv-table pv-table-modal"
-									@page="onPage"
-								>
+								<DataTable :value="cards.rows" dataKey="name" class="pv-table pv-table-modal">
 									<template #empty>
 										<p class="inv-cards-empty">
 											{{ cards.loading ? 'Loading...' : 'No stock transactions in this period.' }}
@@ -363,6 +417,26 @@ const desk = (doctype, name) =>
 									</Column>
 								</DataTable>
 							</div>
+							<div class="inv-loadmore">
+								<span class="inv-muted">{{ cards.rows.length }} loaded</span>
+								<label class="inv-pagesize">
+									Rows
+									<select v-model.number="cards.pageLen" class="select" @change="loadCards()">
+										<option :value="20">20</option>
+										<option :value="50">50</option>
+										<option :value="100">100</option>
+									</select>
+								</label>
+								<button
+									v-if="cards.hasNext"
+									type="button"
+									class="btn"
+									:disabled="cards.loading"
+									@click="loadMoreCards"
+								>
+									Load more
+								</button>
+							</div>
 						</div>
 					</section>
 				</div>
@@ -401,6 +475,9 @@ const desk = (doctype, name) =>
 .inv-modal-wh { margin-top: 4px; font-size: 16px; font-weight: 600; color: var(--bad-ink); }
 .inv-modal-date { margin-top: 4px; font-size: 13px; color: var(--muted); }
 .inv-modal-period { font-style: italic; color: var(--muted); }
+.inv-modal-range { margin-top: 8px; }
+.inv-modal-range .drange-btn { min-width: 230px; }
+.inv-cards-wrap .inv-loadmore { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .inv-modal-tools { display: flex; flex: none; gap: 8px; }
 .inv-modal-tools .btn { gap: 6px; display: inline-flex; align-items: center; }
 .inv-modal-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; }

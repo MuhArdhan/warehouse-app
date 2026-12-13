@@ -3,6 +3,23 @@
 Compressed 2026-11-06. Prior history: `git show 810dacc:PROJECT_STATE.md`, TASKS.md (W1–W46); W49
 evidence: docs/proofs/2026-11-05-sr-counted-input-protection.md.
 
+## W64 (2026-12-13) — Inventory date range + cursor pagination — implemented, commit pending approval
+- Decision (user): all tabs (Balance/Cards/Movements) + detail dialog use the active date
+  range; Load-more append UX (no page numbers); Stock Balance date = as-of `to_date`.
+- Backend `inventory.py`: OFFSET page → opaque JSON cursor (cards: posting+creation+name
+  desc; balance/movements: item_code+warehouse), `next_cursor`/`has_next`, fetch limit+1.
+  Balance historical (`to_date` < today) derives qty/value from `_movement_agg` ending +
+  last-SLE valuation rate, requires SLE read (Bin path unchanged); Reserved/Projected
+  = null then; `include_zero` keeps all-zero-delta pairs; agg order BINARY (matches Python
+  cursor compare); cursor elements validated as strings.
+- Frontend: cursor tables + Load more footers, Time Range visible on Balance ("as of …"),
+  dialog gets its own DateRangeField + summary refetch, "Invalid Date" guard ("All dates"),
+  dialog summary zeroes instead of showing parent-period numbers, `auto-filter-focus` ×3.
+- Evidence: pytest company+remarks 38/38; node inventory+handover 14/14; `npm run build` OK;
+  cursor SQL shapes executed on bia MariaDB (no overlap). NOT browser-verified: dev stack
+  pre-broken (`pos_next.hooks` missing in container, web unhealthy), bia DB lacks W21 field.
+  Deploy: rebuild/restart python workers + frontend assets per stack; commit on approval.
+
 ## W63 (2026-12-10) — Inventory Report: Company column + header filters + zero-stock rows — deployed dev, not committed
 - `inventory.py`: `company` ikut di baris Stock Cards (`s.company`), Movements (`tabWarehouse.wh.company`
   di agregat) dan Stock Balance (`w.company`); export xlsx/csv mendapat kolom Company (urutan sama dgn layar).

@@ -4,8 +4,10 @@
 # W40 — halaman Inventory SPA (/gudang/inventory). Read-only atas ledger
 # native: Stock Ledger Entry (SLE) + Bin; nol tabel baru.
 #
-# - Semua query server-side + paginasi LIMIT/OFFSET; halaman diambil dengan
-#   deferred join (pilih s.name dulu, baru join detail utk <= page_len baris).
+# - Semua query server-side + cursor pagination (keyset, tanpa OFFSET);
+#   halaman diambil dengan deferred join (pilih s.name dulu, baru join
+#   detail utk <= page_len baris). Klien hanya menyimpan cursor terakhir
+#   dan meminta halaman berikutnya (Load more).
 # - Qty ditampilkan dalam Default Inventory UOM item (W21,
 #   custom_default_inventory_unit_of_measure): qty / conversion_factor dari
 #   tabel UOM Conversion item; tanpa default / tanpa faktor -> stock UOM, faktor 1.
@@ -15,6 +17,8 @@
 #   qty_after - qty_after SLE sebelumnya (pola report Stock Ledger native).
 # - Permission: read Stock Ledger Entry / Bin wajib; User Permission
 #   Warehouse/Company user ditegakkan manual karena query memakai SQL mentah.
+
+import json
 
 import frappe
 from frappe.utils import add_days, cint, flt, getdate
@@ -51,11 +55,23 @@ QTY_CHANGE = f"""
 		s.actual_qty)
 """
 
-def _page(page, page_len):
+def _page_len(page_len):
 	page_len = cint(page_len)
-	if page_len not in PAGE_SIZES:
-		page_len = PAGE_SIZES[0]
-	return max(cint(page), 1), page_len
+	return page_len if page_len in PAGE_SIZES else PAGE_SIZES[0]
+
+def _cursor_encode(parts):
+	return json.dumps(list(parts), separators=(",", ":"))
+
+def _cursor_decode(cursor, expected):
+	"""Cursor buram dari klien = JSON array kunci baris terakhir. Rusak ->
+	ditolak eksplisit, bukan diam-diam mengulang dari awal."""
+	try:
+		parts = json.loads(cursor)
+	except (TypeError, ValueError):
+		frappe.throw("Invalid pagination cursor")
+	if not isinstance(parts, list) or len(parts) != expected or not all(isinstance(p, str) for p in parts):
+		frappe.throw("Invalid pagination cursor")
+	return parts
 
 def _sle_filters(
 	from_date=None, to_date=None, warehouse=None, item=None, item_group=None, item_code=None,
@@ -120,49 +136,53 @@ def stock_cards(
 	item_code=None,
 	search=None,
 	search_by="name",
-	page=1,
 	page_len=20,
 	company=None,
+	cursor=None,
 ):
-	"""Tab Stock Cards + tabel modal detail: satu baris = satu SLE, terbaru dulu."""
+	"""Tab Stock Cards + tabel modal detail: satu baris = satu SLE, terbaru dulu.
+	Cursor pagination: kirim cursor halaman sebelumnya utk halaman berikutnya;
+	balasan membawa next_cursor (null bila habis)."""
 	frappe.has_permission("Stock Ledger Entry", "read", throw=True)
-	page, page_len = _page(page, page_len)
-	rows, total = _stock_cards(
+	rows, next_cursor = _stock_cards(
 		(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company),
-		page_len,
-		(page - 1) * page_len,
+		_page_len(page_len),
+		_cursor_decode(cursor, 3) if cursor else None,
 	)
-	return {"rows": rows, "total": total}
+	return {"rows": rows, "next_cursor": next_cursor, "has_next": next_cursor is not None}
 
-def _stock_cards(filter_args, limit, offset):
+def _stock_cards(filter_args, limit, cursor=None):
 	where, values, need_item = _sle_filters(*filter_args)
 	item_join = "join `tabItem` i on i.name = s.item_code" if need_item else ""
 
-	total = frappe.db.sql(f"select count(*) from {SLE} s {item_join} where {where}", values)[0][0]
-	if not total:
-		return [], 0
+	if cursor:
+		where += " and (s.posting_datetime, s.creation, s.name) < (%(cur_dt)s, %(cur_cr)s, %(cur_name)s)"
+		values.update(cur_dt=cursor[0], cur_cr=cursor[1], cur_name=cursor[2])
 
-	values.update(limit=limit, offset=offset)
-	# ponytail: OFFSET dalam = scan sebanyak offset (~0.3 dtk @100rb SLE tanpa
-	# filter); keyset pagination bila ledger tumbuh jauh melebihi itu.
+	# +1 baris utk tahu masih ada halaman berikutnya tanpa COUNT(*).
+	values.update(limit=limit + 1)
 	rows = frappe.db.sql(
 		f"""
-		select s.name, s.item_code, i.item_name, s.warehouse, s.company, s.posting_datetime,
+		select s.name, s.item_code, i.item_name, s.warehouse, s.company, s.posting_datetime, s.creation,
 			s.voucher_type, s.voucher_no, s.voucher_detail_no, s.qty_after_transaction, s.stock_value,
 			s.stock_value_difference, {QTY_CHANGE} as qty_change, {UOM_COLS}
 		from (
 			select s.name from {SLE} s {item_join}
 			where {where}
-			order by s.posting_datetime desc, s.creation desc
-			limit %(limit)s offset %(offset)s
+			order by s.posting_datetime desc, s.creation desc, s.name desc
+			limit %(limit)s
 		) pg
 		join {SLE} s on s.name = pg.name
 		{UOM_JOIN}
-		order by s.posting_datetime desc, s.creation desc
+		order by s.posting_datetime desc, s.creation desc, s.name desc
 		""",
 		values,
 		as_dict=True,
 	)
+	has_next = len(rows) > limit
+	rows = rows[:limit]
+	if not rows:
+		return [], None
 	remarks = _voucher_remarks(rows)
 	parties = _counterparties(rows)
 	out = []
@@ -190,7 +210,11 @@ def _stock_cards(filter_args, limit, offset):
 				"counterparty": parties.get(r.name),
 			}
 		)
-	return out, total
+	last = rows[-1]
+	next_cursor = (
+		_cursor_encode([str(last.posting_datetime), str(last.creation), last.name]) if has_next else None
+	)
+	return out, next_cursor
 
 # voucher_type -> (child doctype, kolom gudang lawan, kolom nama pihak)
 PARTY_SRC = {
@@ -369,9 +393,9 @@ def movements(
 	item_code=None,
 	search=None,
 	search_by="name",
-	page=1,
 	page_len=20,
 	company=None,
+	cursor=None,
 ):
 	"""Tab Inventory Movements: satu baris = item+gudang dalam periode.
 
@@ -379,9 +403,12 @@ def movements(
 	SLE sebelumnya pada item+gudang yang sama (window LAG) — otomatis benar
 	utk Stock Reconciliation. Beginning = jumlah dq/dv sebelum from_date
 	(= saldo SLE terakhir sebelum periode), IN/OUT = dq/dv positif/negatif
-	dalam periode, Ending = jumlah semua (= saldo SLE terakhir periode)."""
+	dalam periode, Ending = jumlah semua (= saldo SLE terakhir periode).
+
+	Cursor pagination atas urutan (item_code, warehouse) agregat; totals tetap
+	dihitung atas semua baris agregat."""
 	frappe.has_permission("Stock Ledger Entry", "read", throw=True)
-	page, page_len = _page(page, page_len)
+	page_len = _page_len(page_len)
 	agg = _movement_agg(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company)
 	totals = {
 		"begin_value": sum(r.bv for r in agg),
@@ -389,11 +416,25 @@ def movements(
 		"out_value": sum(r.ov for r in agg),
 		"end_value": sum(r.ev for r in agg),
 	}
-	rows = _movement_rows(agg[(page - 1) * page_len : page * page_len])
+	total = len(agg)
+	key = _cursor_decode(cursor, 2) if cursor else None
+	if key:
+		agg = [r for r in agg if (r.item_code, r.warehouse) > (key[0], key[1])]
+	chunk = agg[:page_len]
+	next_cursor = (
+		_cursor_encode([chunk[-1].item_code, chunk[-1].warehouse]) if len(agg) > page_len and chunk else None
+	)
+	rows = _movement_rows(chunk)
 	remarks = _movement_remarks(rows, from_date, to_date)
 	for row in rows:
 		row["remarks"] = remarks.get((row["item_code"], row["warehouse"]))
-	return {"rows": rows, "total": len(agg), "totals": totals}
+	return {
+		"rows": rows,
+		"total": total,
+		"totals": totals,
+		"next_cursor": next_cursor,
+		"has_next": next_cursor is not None,
+	}
 
 def _movement_remarks(chunk, from_date, to_date):
 	"""Remarks produksi per item+gudang utk baris Movements yang tampil.
@@ -442,8 +483,11 @@ def _movement_remarks(chunk, from_date, to_date):
 		out[key] = label
 	return out
 
-def _movement_agg(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company=None):
-	"""Agregat mentah per item+gudang (qty stock UOM), urut item_code, warehouse."""
+def _movement_agg(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company=None, include_zero=False):
+	"""Agregat mentah per item+gudang (qty stock UOM), urut BINARY item_code,
+	warehouse — urutan byte sama dengan perbandingan string Python utk cursor
+	(kolasi SQL biasa case-insensitive bisa melompati baris). include_zero:
+	pertahankan pasangan berdelta nol semua (kontrak Balance historis)."""
 	from_dt = str(getdate(from_date)) if from_date else "1900-01-01"
 	# history sebelum periode tetap discan (Beginning), jadi from_date tak masuk WHERE
 	where, values, _ = _sle_filters(
@@ -453,6 +497,7 @@ def _movement_agg(from_date, to_date, warehouse, item, item_group, item_code, se
 
 	is_in = "(dq > 0 or (dq = 0 and dv > 0))"
 	is_out = "(dq < 0 or (dq = 0 and dv < 0))"
+	having = "" if include_zero else "having bq or bv or iq or iv or oq or ov"
 	# ponytail: hasil agregat (<= jumlah Bin, ~3rb) diurut+dipaging di Python agar
 	# window ~1 dtk @100rb SLE cukup jalan sekali utk rows+count+total; pindah ke
 	# tabel ringkasan per periode bila Bin menembus ratusan ribu.
@@ -475,8 +520,8 @@ def _movement_agg(from_date, to_date, warehouse, item, item_group, item_code, se
 			window w as (partition by s.item_code, s.warehouse order by s.posting_datetime, s.creation)
 		) x
 		group by item_code, warehouse, company
-		having bq or bv or iq or iv or oq or ov
-		order by item_code, warehouse
+		{having}
+		order by binary item_code, binary warehouse
 		""",
 		values,
 		as_dict=True,
@@ -490,7 +535,7 @@ def _movement_rows(chunk):
 			r.item_code: r
 			for r in frappe.db.sql(
 				f"""
-				select i.name as item_code, i.item_name, {UOM_COLS}
+				select i.name as item_code, i.item_name, i.item_group, {UOM_COLS}
 				from `tabItem` i
 				left join `tabUOM Conversion Detail` u
 					on u.parent = i.name and u.uom = i.custom_default_inventory_unit_of_measure
@@ -509,6 +554,8 @@ def _movement_rows(chunk):
 			{
 				"item_code": r.item_code,
 				"item_name": meta.item_name,
+				"item_group": meta.get("item_group"),
+				"factor": f,
 				"warehouse": r.warehouse,
 				"company": r.company,
 				"uom": meta.uom,
@@ -528,21 +575,40 @@ BALANCE_QTY = ("actual_qty", "reserved_qty", "projected_qty")
 
 @frappe.whitelist()
 def stock_balance(
-	warehouse=None, item=None, item_group=None, search=None, search_by="name", page=1, page_len=20,
-	company=None,
+	warehouse=None, item=None, item_group=None, search=None, search_by="name", page_len=20,
+	company=None, from_date=None, to_date=None, cursor=None,
 ):
-	"""Tab Stock Balance: saldo saat ini per item+gudang (Bin), termasuk pasangan
-	yang saldonya 0 tapi pernah punya ledger (default report native). Qty &
-	valuation rate dalam Default Inventory UOM (fallback stock UOM)."""
+	"""Tab Stock Balance: saldo per item+gudang dalam Default Inventory UOM
+	(fallback stock UOM), termasuk pasangan yang saldonya 0 tapi pernah punya
+	ledger (default report native). Tanpa to_date lampau = saldo Bin sekarang;
+	to_date < hari ini = saldo per tanggal dari ledger (qty/nilai = saldo SLE
+	terakhir s.d. akhir to_date; from_date diabaikan di tab ini, Reserved/
+	Projected tak punya riwayat -> null). Cursor pagination (item_code,
+	warehouse)."""
 	frappe.has_permission("Bin", "read", throw=True)
-	page, page_len = _page(page, page_len)
-	rows, total, total_value = _stock_balance(
-		(warehouse, item, item_group, search, search_by, company), page_len, (page - 1) * page_len
+	rows, next_cursor, total, total_value = _stock_balance(
+		(warehouse, item, item_group, search, search_by, company, from_date, to_date),
+		_page_len(page_len),
+		_cursor_decode(cursor, 2) if cursor else None,
 	)
-	return {"rows": rows, "total": total, "totals": {"stock_value": total_value}}
+	return {
+		"rows": rows,
+		"total": total,
+		"totals": {"stock_value": total_value},
+		"next_cursor": next_cursor,
+		"has_next": next_cursor is not None,
+	}
 
-def _stock_balance(filter_args, limit, offset):
-	warehouse, item, item_group, search, search_by, company = filter_args
+def _stock_balance(filter_args, limit, cursor=None):
+	warehouse, item, item_group, search, search_by, company = filter_args[:6]
+	# from_date sengaja tak dipakai di tab ini: saldo per tanggal hanya butuh
+	# batas atas (to_date). Diterima agar kontrak filter seragam antar-tab.
+	from_date = filter_args[6] if len(filter_args) > 6 else None
+	to_date = filter_args[7] if len(filter_args) > 7 else None
+	if to_date and getdate(to_date) < getdate(frappe.utils.nowdate()):
+		return _stock_balance_asof(
+			warehouse, item, item_group, search, search_by, company, to_date, limit, cursor
+		)
 	# Sertakan pasangan item+gudang yang pernah punya ledger walau saldonya
 	# kini 0 — default "Include Zero Stock Items" report Stock Balance native,
 	# supaya item tidak "hilang" begitu stok habis. Bin menyimpan ribuan baris
@@ -574,22 +640,97 @@ def _stock_balance(filter_args, limit, offset):
 		values["search"] = f"%{str(search).strip()}%"
 	_apply_user_permissions(conds, values, {"Warehouse": "b.warehouse", "Company": "w.company"})
 	where = " and ".join(conds)
-	base = f"""from `tabBin` b join `tabWarehouse` w on w.name = b.warehouse {UOM_JOIN.replace("s.item_code", "b.item_code")} where {where}"""
+	frm = f"""from `tabBin` b join `tabWarehouse` w on w.name = b.warehouse {UOM_JOIN.replace("s.item_code", "b.item_code")}"""
 
-	total, total_value = frappe.db.sql(f"select count(*), ifnull(sum(b.stock_value), 0) {base}", values)[0]
-	values.update(limit=limit, offset=offset)
+	# Total atas semua baris terfilter — dihitung sebelum kondisi cursor.
+	total, total_value = frappe.db.sql(
+		f"select count(*), ifnull(sum(b.stock_value), 0) {frm} where {where}", values
+	)[0]
+	if cursor:
+		conds.append("(b.item_code, b.warehouse) > (%(cur_item)s, %(cur_wh)s)")
+		values.update(cur_item=cursor[0], cur_wh=cursor[1])
+		where = " and ".join(conds)
+	# +1 baris utk has_next tanpa mengubah total di atas.
+	values.update(limit=limit + 1)
 	rows = frappe.db.sql(
 		f"""select b.item_code, i.item_name, i.item_group, b.warehouse, w.company, {UOM_COLS},
 			b.actual_qty, b.reserved_qty, b.projected_qty, b.valuation_rate, b.stock_value
-		{base} order by b.item_code, b.warehouse limit %(limit)s offset %(offset)s""",
+		{frm} where {where} order by b.item_code, b.warehouse limit %(limit)s""",
 		values,
 		as_dict=True,
 	)
+	has_next = len(rows) > limit
+	rows = rows[:limit]
 	for r in rows:
 		for k in BALANCE_QTY:
 			r[k] = flt(r[k]) / flt(r.factor)
 		r.valuation_rate = flt(r.valuation_rate) * flt(r.factor)
-	return rows, total, total_value
+	next_cursor = _cursor_encode([rows[-1].item_code, rows[-1].warehouse]) if has_next and rows else None
+	return rows, next_cursor, total, total_value
+
+def _last_valuation_rates(rows, to_date):
+	"""valuation_rate (per stock UOM) dari SLE terakhir <= to_date per pasangan
+	item+gudang, utk baris halaman aktif saja.
+	ponytail: scan SLE item+gudang di halaman (≤ page_len pasangan, terindeks
+	item_code); bila berat, ganti window per pasangan."""
+	if not rows:
+		return {}
+	pairs = {(r["item_code"], r["warehouse"]) for r in rows}
+	found = frappe.db.sql(
+		f"""select s.item_code, s.warehouse, s.valuation_rate from {SLE} s
+		where s.is_cancelled = 0 and s.posting_datetime < %(cutoff)s
+			and s.item_code in %(codes)s and s.warehouse in %(whs)s
+		order by s.posting_datetime desc, s.creation desc""",
+		{
+			"cutoff": str(add_days(getdate(to_date), 1)),
+			"codes": tuple({p[0] for p in pairs}),
+			"whs": tuple({p[1] for p in pairs}),
+		},
+		as_dict=True,
+	)
+	out = {}
+	for r in found:
+		key = (r.item_code, r.warehouse)
+		if key in pairs:
+			out.setdefault(key, r.valuation_rate)
+	return out
+
+def _stock_balance_asof(warehouse, item, item_group, search, search_by, company, to_date, limit, cursor):
+	"""Saldo per tanggal: Ending agregat movements (from_date = awal sejarah)
+	s.d. akhir to_date; Reserved/Projected tak punya riwayat -> None.
+	Jalur ini membaca ledger, jadi wajib izin baca SLE di samping izin Bin
+	(endpoint) — role pembaca Bin saja tidak boleh melihat riwayat saldo."""
+	frappe.has_permission("Stock Ledger Entry", "read", throw=True)
+	agg = _movement_agg(
+		None, to_date, warehouse, item, item_group, None, search, search_by, company, include_zero=True
+	)
+	total, total_value = len(agg), sum(r.ev for r in agg)
+	if cursor:
+		agg = [r for r in agg if (r.item_code, r.warehouse) > (cursor[0], cursor[1])]
+	chunk = agg[:limit]
+	next_cursor = (
+		_cursor_encode([chunk[-1].item_code, chunk[-1].warehouse]) if len(agg) > limit and chunk else None
+	)
+	rows = _movement_rows(chunk)
+	rates = _last_valuation_rates(rows, to_date)
+	out = [
+		{
+			"item_code": r["item_code"],
+			"item_name": r["item_name"],
+			"item_group": r.get("item_group"),
+			"warehouse": r["warehouse"],
+			"company": r["company"],
+			"uom": r["uom"],
+			"factor": r["factor"],
+			"actual_qty": r["end_qty"],
+			"reserved_qty": None,
+			"projected_qty": None,
+			"valuation_rate": flt(rates.get((r["item_code"], r["warehouse"]))) * flt(r["factor"]),
+			"stock_value": r["end_value"],
+		}
+		for r in rows
+	]
+	return out, next_cursor, total, total_value
 
 @frappe.whitelist()
 def inventory_info(item_code, warehouse):
@@ -694,7 +835,7 @@ def export(
 ):
 	"""Unduh tab Stock Cards / Inventory Movements / Stock Balance (atau Stock
 	Cards modal bila item_code+warehouse) sesuai filter — kolom sama dgn layar,
-	qty UOM inventaris. Stock Balance tanpa periode."""
+	qty UOM inventaris. Stock Balance mengikuti to_date (saldo per tanggal)."""
 	frappe.has_permission("Stock Ledger Entry", "export", throw=True)
 	if kind == "movements":
 		agg = _movement_agg(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company)
@@ -716,8 +857,8 @@ def export(
 		name = "Inventory Movements"
 	elif kind == "balance":
 		frappe.has_permission("Bin", "read", throw=True)
-		rows, total, total_value = _stock_balance(
-			(warehouse, item, item_group, search, search_by, company), EXPORT_MAX, 0
+		rows, _next, total, total_value = _stock_balance(
+			(warehouse, item, item_group, search, search_by, company, from_date, to_date), EXPORT_MAX, None
 		)
 		if total > EXPORT_MAX:
 			frappe.throw(
@@ -736,12 +877,13 @@ def export(
 	else:
 		# ponytail: satu file dibangun di memori; batas EXPORT_MAX baris —
 		# perlu export bertahap (background + File) bila periode melebihi itu.
-		rows, total = _stock_cards(
-			(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company), EXPORT_MAX, 0
+		rows, next_cursor = _stock_cards(
+			(from_date, to_date, warehouse, item, item_group, item_code, search, search_by, company), EXPORT_MAX, None
 		)
-		if total > EXPORT_MAX:
+		if next_cursor:
 			frappe.throw(
-				f"{total:,} rows match — export is limited to {EXPORT_MAX:,}. Narrow the time range or filters."
+				f"More than {EXPORT_MAX:,} rows match — export is limited to {EXPORT_MAX:,}. "
+				"Narrow the time range or filters."
 			)
 		data = [STOCK_CARD_HEADER] + [
 			[
@@ -754,7 +896,11 @@ def export(
 			for r in rows
 		]
 		name = "Stock Cards" + (f" {item_code}" if item_code else "")
-	filename = name if kind == "balance" else f"{name} {from_date or ''}_{to_date or ''}".strip()
+	filename = (
+		f"{name} as-of {to_date}" if kind == "balance" and to_date
+		else name if kind == "balance"
+		else f"{name} {from_date or ''}_{to_date or ''}".strip()
+	)
 	if file_format == "csv":
 		from frappe.utils.csvutils import to_csv
 
