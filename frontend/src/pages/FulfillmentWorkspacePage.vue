@@ -147,7 +147,7 @@ const displayWarehouse = computed(() => {
 	if (dryWh && frozenWh && dryWh !== frozenWh) {
 		return `${dryWh} · ${frozenWh}`
 	}
-	return dryWh || frozenWh || 'Gudang Barang Jadi - JURI'
+	return dryWh || frozenWh || ''
 })
 
 const hasRun = computed(() => Boolean(workspace.value?.run))
@@ -850,7 +850,7 @@ async function handleSubmitDeliveryNote() {
 						</div>
 						<h1>{{ customerName }}</h1>
 						<p class="ws-meta">
-							<span>{{ workspace?.run?.company || 'PT. JUARA ROTI INDONESIA' }} · </span>
+							<span v-if="workspace?.run?.company || previewData?.sales_order?.company">{{ workspace?.run?.company || previewData?.sales_order?.company }} · </span>
 							<span>Jadwal Pengiriman: {{ fmtDate(workspace?.run?.delivery_date || previewData?.sales_order?.delivery_date) || '—' }}</span>
 							<span v-if="displayWarehouse"> · Gudang: {{ displayWarehouse }}</span>
 						</p>

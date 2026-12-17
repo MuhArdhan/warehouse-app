@@ -266,7 +266,22 @@ class TestWarehousePartialPicker(unittest.TestCase):
             [],  # active_mrs
         ])
 
-        with patch("production_app.api.work_order._enrich_units") as mock_enrich:
+        from types import ModuleType
+        fake_prod = ModuleType("production_app")
+        fake_api = ModuleType("production_app.api")
+        fake_wo = ModuleType("production_app.api.work_order")
+        fake_wo._enrich_units = MagicMock()
+        fake_prod.api = fake_api
+        fake_api.work_order = fake_wo
+
+        with patch.dict(
+            sys.modules,
+            {
+                "production_app": fake_prod,
+                "production_app.api": fake_api,
+                "production_app.api.work_order": fake_wo,
+            },
+        ):
             # Let _enrich_units preserve the display_uom and factor
             rows = requestable_work_orders(paginated=0)
 

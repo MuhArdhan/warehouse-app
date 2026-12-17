@@ -1790,13 +1790,13 @@ test("posting_mode_headline_indicator explains now vs explicit mode", async () =
 	env.frm.doc.set_posting_time = 0;
 	await env.frm.trigger("refresh");
 	assert.equal(env.frm.dashboard.headline_indicator, "green");
-	assert.match(env.frm.dashboard.headline, /Waktu Nyata \(now\)/);
+	assert.match(env.frm.dashboard.headline, /Real Time \(now\)/);
 
 	// Mode 1: explicit
 	env.frm.doc.set_posting_time = 1;
 	await env.frm.trigger("refresh");
 	assert.equal(env.frm.dashboard.headline_indicator, "blue");
-	assert.match(env.frm.dashboard.headline, /Waktu Spesifik/);
+	assert.match(env.frm.dashboard.headline, /Specific Time/);
 });
 
 test("posting_mode_headline_replaces_previous_and_auto_hides", async () => {

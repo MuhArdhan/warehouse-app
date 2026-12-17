@@ -50,6 +50,8 @@ class TestSrInstall(unittest.TestCase):
             "Custom Field": {},
             "Client Script": {},
             "Server Script": {},
+            "Print Format": {},
+            "Property Setter": {},
         }
 
         def _make_doc(d):
@@ -184,15 +186,15 @@ class TestSrInstall(unittest.TestCase):
                 return doc
             if len(args) == 1 and isinstance(args[0], dict):
                 d = frappe._dict(args[0])
-                def insert():
+                def insert(*_a, **_kw):
                     dt = d.doctype
                     name = d.name or f"{d.dt}-{d.fieldname}"
                     d.name = name
-                    self.docs[dt][name] = d
+                    self.docs.setdefault(dt, {})[name] = d
                     return d
-                def save():
+                def save(*_a, **_kw):
                     dt = d.doctype
-                    self.docs[dt][d.name] = d
+                    self.docs.setdefault(dt, {})[d.name] = d
                     return d
                 d.insert = insert
                 d.save = save
@@ -206,13 +208,15 @@ class TestSrInstall(unittest.TestCase):
 
         frappe.db.exists = MagicMock(side_effect=mock_exists)
         frappe.db.get_value = MagicMock(side_effect=mock_get_value)
+        frappe.db.sql = MagicMock(return_value=[])
         frappe.get_all = MagicMock(side_effect=mock_get_all)
         frappe.get_doc = MagicMock(side_effect=mock_get_doc)
         frappe.delete_doc = MagicMock(side_effect=mock_delete_doc)
+        frappe.make_property_setter = MagicMock()
         frappe.clear_cache = MagicMock()
         frappe.cache = MagicMock()
         frappe.cache.delete_key = MagicMock()
-        frappe.get_meta = MagicMock(return_value=frappe._dict(has_field=MagicMock(return_value=False)))
+        frappe.get_meta = MagicMock(return_value=frappe._dict(has_field=MagicMock(return_value=False), default_print_format=None))
 
     def test_apply_twice_disables_w23_w26_and_server_script_idempotently(self):
         """upgrade.apply() disables W23/W26 and server script without deleting, and leaves unrelated scripts intact."""

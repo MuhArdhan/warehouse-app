@@ -3016,7 +3016,7 @@ def ensure_format_print_packing_slip():
                     <div class="ps-section-title">SALES ORDER</div>
                     <div class="ps-order-val">{{ sales_order_ref or "-" }}</div>
                     <div class="ps-section-title">WAREHOUSE</div>
-                    <div class="ps-order-val">{{ (dn_doc.set_warehouse if dn_doc else "") or "Gudang Barang Jadi - JURI" }}</div>
+                    <div class="ps-order-val">{{ (dn_doc.set_warehouse if dn_doc else "") or "-" }}</div>
                 </td>
             </tr>
         </table>
@@ -3123,60 +3123,6 @@ def backfill_run_short_pick_snapshot():
         """
     )
     frappe.db.commit()
-
-
-def _ensure_custom_field(spec):
-    """Upsert Custom Field idempoten: drift spec diperbarui via save (tanpa
-    insert_after — penempatan sudah final, meniru pola production_app)."""
-    name = frappe.db.get_value(
-        "Custom Field", {"dt": spec["dt"], "fieldname": spec["fieldname"]}, "name"
-    )
-    if name:
-        doc = frappe.get_doc("Custom Field", name)
-        changed = []
-        for key, val in spec.items():
-            if key in ("dt", "fieldname", "insert_after"):
-                continue
-            if doc.get(key) != val:
-                doc.set(key, val)
-                changed.append(key)
-        if not changed:
-            return "unchanged"
-        doc.flags.ignore_permissions = 1
-        doc.save()
-        return "updated"
-    doc = frappe.get_doc(dict(spec, doctype="Custom Field"))
-    doc.flags.ignore_permissions = 1
-    doc.insert()
-    return "created"
-
-
-def retire_client_scripts():
-    """Pensiunkan Client Script versi lama: docs yang skripsnya masih memuat
-    marker yang sudah dihapus dari CLIENT_SCRIPTS (W25 list-view "Import Stock
-    Count" diganti W26 form-view). Idempoten — tanpa docs lama = no-op."""
-    names = frappe.get_all(
-        "Client Script",
-        filters={"script": ("like", "%" + SR_LIST_SCRIPT_MARKER + "%")},
-        pluck="name",
-    )
-    retired = 0
-    for name in names:
-        try:
-            frappe.delete_doc(
-                "Client Script", name, force=1, ignore_permissions=1, ignore_missing=True
-            )
-            retired += 1
-        except Exception:
-            # satu doc macet (mis. hook pihak ketiga) tak boleh menjatuhkan migrate
-            frappe.log_error(
-                title="warehouse_app.upgrade",
-                message=f"Gagal retire Client Script {name!r}.",
-            )
-    if retired:
-        frappe.clear_cache(doctype="Stock Reconciliation")
-        frappe.db.commit()
-    return f"retired {retired}"
 
 
 def ensure_client_scripts():
