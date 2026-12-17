@@ -520,6 +520,7 @@ async function save() {
 				</button>
 			</div>
 		</section>
+		<div data-product-qr-slot="pick-list-label-settings"></div>
 	</div>
 </template>
 

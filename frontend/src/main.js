@@ -3,6 +3,7 @@ import PrimeVue from 'primevue/config'
 import App from './App.vue'
 import router from './router'
 import { initSession } from './lib/session'
+import { loadProductQrRuntime } from './lib/productQrRuntime'
 import { gudangPreset } from './lib/primevue'
 import 'primeicons/primeicons.css'
 import './gudang.css'
@@ -27,6 +28,7 @@ async function start() {
 	})
 	app.use(router)
 	app.mount('#app')
+	loadProductQrRuntime()
 }
 
 // kegagalan boot harus terlihat — SPA kosong tanpa pesan adalah jebakan

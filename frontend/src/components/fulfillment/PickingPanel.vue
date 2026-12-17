@@ -379,6 +379,7 @@ defineExpose({
 				</div>
 
 				<div class="group-meta-col">
+					<span data-product-qr-slot="pick-list-labels" :data-pick-list="group.pick_list"></span>
 					<span class="badge" :class="group.docstatus === 1 ? 'b-done' : 'b-draft'">
 						{{ group.docstatus === 1 ? 'Submitted' : 'Draft' }}
 					</span>
