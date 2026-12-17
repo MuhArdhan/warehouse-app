@@ -12,10 +12,9 @@ try:
 except ImportError:
     from pathlib import Path
 
-    _apps = Path(__file__).resolve().parents[3]
-    sys.path.insert(0, str(_apps / "production_app"))
-    sys.path.insert(0, str(_apps / "production_app" / "production_app" / "tests"))
-    sys.path.insert(0, str(_apps / "warehouse_app"))
+    _p = Path(__file__).resolve()
+    sys.path.insert(0, str(_p.parent))
+    sys.path.insert(0, str(_p.parents[2]))
     import frappe_stub
     import frappe
 

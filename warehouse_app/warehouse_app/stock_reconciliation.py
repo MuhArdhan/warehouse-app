@@ -119,6 +119,8 @@ def get_items(warehouse, posting_date, posting_time, company, item_code=None, ig
 def _coerce_numeric(val, field_label: str) -> float | None:
 	if val in (None, "", "null", "undefined"):
 		return None
+	if isinstance(val, bool):
+		frappe.throw(_("Nilai untuk {0} tidak valid: harus berupa angka.").format(field_label))
 	parsed = None
 	if isinstance(val, (int, float)):
 		parsed = float(val)

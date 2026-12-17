@@ -24,87 +24,39 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = REPO_ROOT / "warehouse_app"
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 
-_apps = None
-for _parent in Path(__file__).resolve().parents:
-	if (_parent / "production_app" / "production_app" / "tests" / "frappe_stub.py").is_file():
-		_apps = _parent
-		break
-	if (_parent / "apps" / "production_app" / "production_app" / "tests" / "frappe_stub.py").is_file():
-		_apps = _parent / "apps"
-		break
-
-if _apps:
-	sys.path.insert(0, str(_apps / "production_app" / "production_app" / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(REPO_ROOT))
 
 if not getattr(sys.modules.get("frappe"), "__file__", None):
-	if _apps:
-		import frappe_stub
+	import frappe_stub
 
-		frappe_stub.setup_frappe_stub()
-	else:
-		_f = ModuleType("frappe")
-		_f.__path__ = []
-		_f._ = lambda s: s
-		_f.bold = lambda s: f"<b>{s}</b>"
-		_f.whitelist = lambda *a, **kw: (a[0] if a and callable(a[0]) else (lambda fn: fn))
-		_f.ValidationError = type("ValidationError", (Exception,), {})
-		_f.PermissionError = type("PermissionError", (Exception,), {})
-
-		def _throw(msg, exc=None):
-			raise (exc or _f.ValidationError)(msg)
-
-		_f.throw = _throw
-
-		class _Dict(dict):
-			def __getattr__(self, k):
-				return self.get(k)
-
-			def __setattr__(self, k, v):
-				self[k] = v
-
-		_f._dict = _Dict
-		_f.db = SimpleNamespace(exists=MagicMock(return_value=False), get_value=MagicMock(return_value=None))
-		_f.get_all = MagicMock(return_value=[])
-		_f.get_cached_value = MagicMock(return_value=None)
-		_f.get_meta = MagicMock(return_value=SimpleNamespace(has_field=MagicMock(return_value=False)))
-		_fu = ModuleType("frappe.utils")
-		_fu.cint = lambda v: int(v or 0)
-		_fu.flt = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
-		_fu.cstr = lambda v: "" if v is None else str(v)
-		_fu.escape_html = lambda v: html.escape("" if v is None else str(v))
-		_fu.nowdate = lambda: "2026-12-17"
-		_fu.nowtime = lambda: "10:00:00"
-		_f.utils = _fu
-		sys.modules["frappe"] = _f
-		sys.modules["frappe.utils"] = _fu
+	frappe_stub.setup_frappe_stub()
 
 import frappe
 
-_fu = sys.modules.get("frappe.utils")
-if _fu:
-	if not hasattr(_fu, "cstr"):
-		_fu.cstr = lambda v: "" if v is None else str(v)
-	if not hasattr(_fu, "escape_html"):
-		_fu.escape_html = lambda v: html.escape("" if v is None else str(v))
-	if not hasattr(_fu, "nowdate"):
-		_fu.nowdate = lambda: "2026-12-17"
-	if not hasattr(_fu, "nowtime"):
-		_fu.nowtime = lambda: "10:00:00"
-	frappe.utils = _fu
-
-for _mod_name in ("erpnext", "erpnext.stock", "erpnext.stock.stock_ledger"):
+for _mod_name in (
+	"erpnext",
+	"erpnext.stock",
+	"erpnext.stock.stock_ledger",
+	"erpnext.stock.doctype",
+	"erpnext.stock.doctype.stock_reconciliation",
+	"erpnext.stock.doctype.stock_reconciliation.stock_reconciliation",
+):
 	if _mod_name not in sys.modules:
 		_m = ModuleType(_mod_name)
 		_m.__path__ = []
 		sys.modules[_mod_name] = _m
 if not hasattr(sys.modules["erpnext.stock.stock_ledger"], "get_previous_sle"):
 	sys.modules["erpnext.stock.stock_ledger"].get_previous_sle = MagicMock(return_value=None)
-if not hasattr(frappe, "get_cached_value"):
-	frappe.get_cached_value = MagicMock(return_value=None)
+if not hasattr(
+	sys.modules["erpnext.stock.doctype.stock_reconciliation.stock_reconciliation"], "get_items"
+):
+	sys.modules["erpnext.stock.doctype.stock_reconciliation.stock_reconciliation"].get_items = MagicMock(
+		return_value=[]
+	)
 
 from warehouse_app import hooks, inventory_uom, sr_uom
-from warehouse_app.warehouse_app import gudang_request, gudang_settings, sr_import
+from warehouse_app.warehouse_app import gudang_request, gudang_settings, sr_import, stock_reconciliation
 from warehouse_app.www import gudang as www_gudang
 
 
@@ -473,6 +425,36 @@ class TestExecutableBehaviorInvariants(unittest.TestCase):
 		err_text = str(ctx.exception)
 		self.assertNotIn("<script>", err_text)
 		self.assertIn("&lt;script&gt;", err_text)
+
+
+	def test_sr_uom_get_prec_ignores_non_int_and_bool(self):
+		"""Recurring eval failure: MagicMock/bool precision() must fall back to default int."""
+		mock_row = SimpleNamespace(precision=lambda _f: MagicMock())
+		bool_row = SimpleNamespace(precision=lambda _f: True)
+		int_row = SimpleNamespace(precision=lambda _f: 2)
+		self.assertEqual(sr_uom._get_prec("custom_qty_after", 3, mock_row), 3)
+		self.assertEqual(sr_uom._get_prec("custom_qty_after", 3, bool_row), 3)
+		self.assertEqual(sr_uom._get_prec("custom_qty_after", 3, int_row), 2)
+
+	def test_sr_coerce_numeric_rejects_booleans(self):
+		"""Recurring eval failure: Python bool is a subclass of int and must not coerce to 1.0/0.0."""
+		with self.assertRaises(Exception):
+			stock_reconciliation._coerce_numeric(True, "Qty After")
+		with self.assertRaises(Exception):
+			stock_reconciliation._coerce_numeric(False, "Qty After")
+		self.assertEqual(stock_reconciliation._coerce_numeric(0, "Qty After"), 0.0)
+		self.assertEqual(stock_reconciliation._coerce_numeric("2.5", "Qty After"), 2.5)
+
+	def test_host_tests_never_depend_on_sibling_production_app_frappe_stub(self):
+		"""Recurring eval failure: host tests must use warehouse_app/tests/frappe_stub.py for worktree/CI portability."""
+		hits = []
+		for path in sorted((APP_DIR / "tests").glob("test_*.py")):
+			if path.name == Path(__file__).name:
+				continue
+			text = path.read_text(encoding="utf-8")
+			if 'production_app" / "tests" / "frappe_stub.py' in text or "production_app/tests/frappe_stub.py" in text:
+				hits.append(path.name)
+		self.assertEqual(hits, [], f"Tests still depend on sibling production_app frappe_stub: {hits}")
 
 
 if __name__ == "__main__":

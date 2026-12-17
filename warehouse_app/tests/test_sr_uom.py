@@ -20,20 +20,8 @@ from unittest.mock import MagicMock, patch
 
 # Locate apps directory and setup test stubs
 _p = Path(__file__).resolve()
-_apps = None
-for parent in _p.parents:
-    if (parent / "production_app" / "production_app" / "tests" / "frappe_stub.py").is_file():
-        _apps = parent
-        break
-    if (parent / "apps" / "production_app" / "production_app" / "tests" / "frappe_stub.py").is_file():
-        _apps = parent / "apps"
-        break
-
-if not _apps:
-    raise RuntimeError("Cannot locate production_app frappe_stub")
-
-sys.path.insert(0, str(_apps / "production_app" / "production_app" / "tests"))
-sys.path.insert(0, str(_p.parents[2]))  # repo/worktree root containing warehouse_app package
+sys.path.insert(0, str(_p.parent))
+sys.path.insert(0, str(_p.parents[2]))
 
 import frappe_stub
 import frappe

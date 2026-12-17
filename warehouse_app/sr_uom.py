@@ -164,7 +164,7 @@ def _get_prec(field, default, target=None) -> int:
         target = frappe.new_doc("Stock Reconciliation Item")
     if hasattr(target, "precision"):
         p = target.precision(field)
-        if p is not None:
+        if isinstance(p, int) and not isinstance(p, bool):
             return p
     return default
 
